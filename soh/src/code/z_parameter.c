@@ -5180,7 +5180,8 @@ void Interface_Draw(PlayState* play) {
     if (pauseCtx->debugState == 0) {
         Interface_InitVertices(play);
         func_8008A994(interfaceCtx);
-        if (fullUi || gSaveContext.health != gSaveContext.healthCapacity) {
+        if ((fullUi || gSaveContext.health != gSaveContext.healthCapacity) &&
+            GameInteractor_Should(VB_RENDER_LIFE_METER, true)) {
             HealthMeter_Draw(play);
         }
 
@@ -5423,7 +5424,8 @@ void Interface_Draw(PlayState* play) {
             Interface_DrawLineupTick(play);
         }
 
-        if (fullUi || gSaveContext.magicState > MAGIC_STATE_IDLE) {
+        if ((fullUi || gSaveContext.magicState > MAGIC_STATE_IDLE) &&
+            GameInteractor_Should(VB_RENDER_MAGIC_METER, true)) {
             Interface_DrawMagicBar(play);
         }
 
@@ -5750,10 +5752,12 @@ void Interface_Draw(PlayState* play) {
         gSPMatrix(OVERLAY_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_MODELVIEW | G_MTX_LOAD);
         gSPVertex(OVERLAY_DISP++, &interfaceCtx->actionVtx[4], 4, 0);
 
-        if ((interfaceCtx->unk_1EC < 2) || (interfaceCtx->unk_1EC == 3)) {
-            Interface_DrawActionLabel(play->state.gfxCtx, interfaceCtx->doActionSegment[0]);
-        } else {
-            Interface_DrawActionLabel(play->state.gfxCtx, interfaceCtx->doActionSegment[1]);
+        if (GameInteractor_Should(VB_RENDER_DO_ACTION_LABEL, true)) {
+            if ((interfaceCtx->unk_1EC < 2) || (interfaceCtx->unk_1EC == 3)) {
+                Interface_DrawActionLabel(play->state.gfxCtx, interfaceCtx->doActionSegment[0]);
+            } else {
+                Interface_DrawActionLabel(play->state.gfxCtx, interfaceCtx->doActionSegment[1]);
+            }
         }
 
         gDPPipeSync(OVERLAY_DISP++);

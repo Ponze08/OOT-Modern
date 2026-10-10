@@ -2694,9 +2694,36 @@ typedef enum {
     // ```c
     // true
     // ```
+    // Whether `Interface_Draw` prints the do-action label on the A button.
+    // #### `args`
+    // - None
+    VB_RENDER_DO_ACTION_LABEL,
+
+    // #### `result`
+    // ```c
+    // true
+    // ```
     // #### `args`
     // - None
     VB_RENDER_KEY_COUNTER,
+
+    // #### `result`
+    // ```c
+    // true
+    // ```
+    // Only evaluated when `Interface_Draw` would draw the hearts.
+    // #### `args`
+    // - None
+    VB_RENDER_LIFE_METER,
+
+    // #### `result`
+    // ```c
+    // true
+    // ```
+    // Only evaluated when `Interface_Draw` would draw the magic meter.
+    // #### `args`
+    // - None
+    VB_RENDER_MAGIC_METER,
 
     // #### `result`
     // ```c
