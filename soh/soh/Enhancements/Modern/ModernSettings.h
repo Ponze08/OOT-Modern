@@ -1,0 +1,64 @@
+#pragma once
+
+#ifdef __cplusplus
+
+#include <array>
+#include <cstdint>
+
+#include "soh/cvar_prefixes.h"
+
+// OOT Modern settings live in the existing "gSettings" CVar category under a "Modern." sub-key,
+// so they persist through the regular console-variable save path (shipofharkinian.json).
+#define CVAR_MODERN(var) CVAR_SETTING("Modern." var)
+
+#define CVAR_MODERN_MODE CVAR_MODERN("Mode")
+#define CVAR_MODERN_UI_SCALE CVAR_MODERN("UIScale")
+#define CVAR_MODERN_REDUCED_MOTION CVAR_MODERN("ReducedMotion")
+#define CVAR_MODERN_LANGUAGE CVAR_MODERN("Language")
+#define CVAR_MODERN_HUD_HEARTS CVAR_MODERN("Hud.Hearts")
+#define CVAR_MODERN_HUD_MAGIC CVAR_MODERN("Hud.Magic")
+#define CVAR_MODERN_HUD_COUNTERS CVAR_MODERN("Hud.Counters")
+#define CVAR_MODERN_HUD_ACTION_PROMPTS CVAR_MODERN("Hud.ActionPrompts")
+#define CVAR_MODERN_HUD_SHOW_VALUES CVAR_MODERN("Hud.ShowValues")
+#define CVAR_MODERN_HUD_PANEL_OPACITY CVAR_MODERN("Hud.PanelOpacity")
+#define CVAR_MODERN_HUD_ULTRAWIDE_FULL CVAR_MODERN("Hud.UltrawideFull")
+
+namespace Modern {
+
+enum class UiMode : int32_t {
+    Classic = 0,
+    Modern = 1,
+};
+
+enum class LanguageSetting : int32_t {
+    Auto = 0,
+    English = 1,
+    Italian = 2,
+};
+
+constexpr float kUiScaleMin = 0.75f;
+constexpr float kUiScaleMax = 2.0f;
+constexpr float kUiScaleDefault = 1.0f;
+constexpr float kPanelOpacityDefault = 0.6f;
+
+// Every CVar owned by OOT Modern, used by "restore defaults" and ShipInit update paths.
+constexpr std::array<const char*, 11> kAllCVars = {
+    CVAR_MODERN_MODE,          CVAR_MODERN_UI_SCALE,          CVAR_MODERN_REDUCED_MOTION,
+    CVAR_MODERN_LANGUAGE,      CVAR_MODERN_HUD_HEARTS,        CVAR_MODERN_HUD_MAGIC,
+    CVAR_MODERN_HUD_COUNTERS,  CVAR_MODERN_HUD_ACTION_PROMPTS, CVAR_MODERN_HUD_SHOW_VALUES,
+    CVAR_MODERN_HUD_PANEL_OPACITY, CVAR_MODERN_HUD_ULTRAWIDE_FULL,
+};
+
+UiMode GetUiMode();
+bool IsModernMode();
+float GetUiScale();
+bool IsReducedMotion();
+LanguageSetting GetLanguageSetting();
+float GetPanelOpacity();
+
+// Clears every OOT Modern CVar (back to Classic defaults), saves, and re-runs dependent registrations.
+void RestoreDefaults();
+
+} // namespace Modern
+
+#endif // __cplusplus

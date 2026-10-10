@@ -1,0 +1,168 @@
+#include "ModernStrings.h"
+
+#include <array>
+#include <cstdlib>
+#include <cstring>
+
+#include "ModernSettings.h"
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
+// UTF-8 sequences spelled out: this target is not compiled with /utf-8 on MSVC.
+#define A_GRAVE "\xC3\xA0"
+#define E_GRAVE "\xC3\xA8"
+
+namespace Modern {
+
+namespace {
+
+struct Entry {
+    const char* en;
+    const char* it; // nullptr falls back to English
+};
+
+constexpr size_t kStrCount = static_cast<size_t>(Str::COUNT);
+
+// Order must match the Str enum.
+constexpr std::array<Entry, kStrCount> kStrings = { {
+    // Settings page
+    { "OOT Modern", "OOT Modern" },
+    { "Interface", "Interfaccia" },
+    { "Interface Mode", "Modalit" A_GRAVE " interfaccia" },
+    { "Classic keeps the original interface exactly as it is.\n"
+      "Modern replaces hearts, magic, rupees/keys and the A-button label with the new HUD.\n"
+      "You can switch back to Classic at any time.",
+      "Classica mantiene l'interfaccia originale senza modifiche.\n"
+      "Moderna sostituisce cuori, magia, rupie/chiavi ed etichetta del pulsante A con il nuovo HUD.\n"
+      "Puoi tornare a Classica in qualsiasi momento." },
+    { "Classic", "Classica" },
+    { "Modern", "Moderna" },
+    { "Interface Scale", "Scala interfaccia" },
+    { "Size of the Modern HUD, relative to the game view (75% - 200%).",
+      "Dimensione dell'HUD Moderno rispetto alla vista di gioco (75% - 200%)." },
+    { "Reduced Motion", "Animazioni ridotte" },
+    { "Disables pulsing, flashing and animated transitions of the Modern interface.\n"
+      "Low health stays visible through a static outline.",
+      "Disattiva pulsazioni, lampeggi e transizioni animate dell'interfaccia Moderna.\n"
+      "La salute bassa resta visibile tramite un contorno statico." },
+    { "Interface Language", "Lingua interfaccia" },
+    { "Language of the new OOT Modern texts. Original game text is not changed.",
+      "Lingua dei nuovi testi OOT Modern. I testi originali del gioco non cambiano." },
+    { "Automatic (system)", "Automatica (sistema)" },
+    { "English", "English" },
+    { "Italiano", "Italiano" },
+    { "Modern HUD", "HUD Moderno" },
+    { "Hearts", "Cuori" },
+    { "Modern life meter. When off, the original hearts are drawn.",
+      "Indicatore di salute moderno. Se disattivato, vengono disegnati i cuori originali." },
+    { "Magic Meter", "Barra della magia" },
+    { "Modern magic meter, shown only once magic has been obtained. When off, the original meter is drawn.",
+      "Barra della magia moderna, visibile solo dopo aver ottenuto la magia. Se disattivata, viene disegnata "
+      "quella originale." },
+    { "Rupees and Keys", "Rupie e chiavi" },
+    { "Modern rupee and small key counters. When off, the original counters are drawn.",
+      "Contatori moderni di rupie e chiavi piccole. Se disattivati, vengono disegnati quelli originali." },
+    { "Action Prompts", "Indicazioni azioni" },
+    { "Shows the current A-button action as readable text below the item buttons\n"
+      "(replaces the small label printed on the A button).",
+      "Mostra l'azione attuale del pulsante A come testo leggibile sotto i pulsanti oggetto\n"
+      "(sostituisce la piccola etichetta stampata sul pulsante A)." },
+    { "Show Numeric Values", "Mostra valori numerici" },
+    { "Adds numbers next to hearts and the magic meter.",
+      "Aggiunge i numeri accanto a cuori e barra della magia." },
+    { "Panel Opacity", "Opacit" A_GRAVE " pannelli" },
+    { "Opacity of the dark panels behind Modern HUD elements.",
+      "Opacit" A_GRAVE " dei pannelli scuri dietro gli elementi dell'HUD Moderno." },
+    { "Full Width on Ultrawide", "Larghezza piena su ultrawide" },
+    { "When off, the Modern HUD stays inside a centered 16:9 area on ultrawide screens.",
+      "Se disattivato, su schermi ultrawide l'HUD Moderno resta in un'area 16:9 centrata." },
+    { "Status", "Stato" },
+    { "Classic interface active: the original HUD is unchanged.",
+      "Interfaccia Classica attiva: l'HUD originale non " E_GRAVE " modificato." },
+    { "Modern HUD active.", "HUD Moderno attivo." },
+    { "No game loaded: the HUD appears once a save file is in play.",
+      "Nessuna partita caricata: l'HUD compare quando un salvataggio " E_GRAVE " in gioco." },
+    { "Still Classic in this version: item buttons, minimap, pause menu and inventory.",
+      "Ancora Classici in questa versione: pulsanti oggetto, minimappa, menu di pausa e inventario." },
+    { "Restore OOT Modern Defaults", "Ripristina impostazioni OOT Modern" },
+    { "Resets every OOT Modern option, returning to the Classic interface.",
+      "Reimposta tutte le opzioni OOT Modern e torna all'interfaccia Classica." },
+    { "Restore OOT Modern Defaults", "Ripristino OOT Modern" },
+    { "All OOT Modern options will return to their defaults (Classic interface).\n"
+      "Save files and other settings are not affected. Continue?",
+      "Tutte le opzioni OOT Modern torneranno ai valori predefiniti (interfaccia Classica).\n"
+      "Salvataggi e altre impostazioni non vengono toccati. Continuare?" },
+    { "Restore", "Ripristina" },
+    { "Cancel", "Annulla" },
+    { "Available with the Modern interface mode.", "Disponibile con la modalit" A_GRAVE " interfaccia Moderna." },
+    // HUD
+    { "MAX", "MAX" },
+} };
+
+// Indexed by the DoAction enum (z64.h). Original English labels; Italian added for the new UI.
+constexpr std::array<Entry, 29> kDoActions = { {
+    { "Attack", "Attacca" },   { "Check", "Esamina" },     { "Enter", "Entra" },   { "Return", "Torna" },
+    { "Open", "Apri" },        { "Jump", "Salta" },        { "Decide", "Conferma" }, { "Dive", "Tuffati" },
+    { "Faster", "Accelera" },  { "Throw", "Lancia" },      { nullptr, nullptr },   { "Climb", "Arrampicati" },
+    { "Drop", "Lascia" },      { "Down", "Scendi" },       { "Save", "Salva" },    { "Speak", "Parla" },
+    { "Next", "Avanti" },      { "Grab", "Afferra" },      { "Stop", "Fermati" },  { "Put Away", "Riponi" },
+    { "Reel", "Riavvolgi" },   { "1", "1" },               { "2", "2" },           { "3", "3" },
+    { "4", "4" },              { "5", "5" },               { "6", "6" },           { "7", "7" },
+    { "8", "8" },
+} };
+
+Lang DetectSystemLanguage() {
+#ifdef _WIN32
+    if (PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_ITALIAN) {
+        return Lang::Italian;
+    }
+#else
+    const char* envLang = std::getenv("LANG");
+    if (envLang != nullptr && std::strncmp(envLang, "it", 2) == 0) {
+        return Lang::Italian;
+    }
+#endif
+    return Lang::English;
+}
+
+const char* Pick(const Entry& entry) {
+    if (GetLanguage() == Lang::Italian && entry.it != nullptr) {
+        return entry.it;
+    }
+    return entry.en;
+}
+
+} // namespace
+
+Lang GetLanguage() {
+    switch (GetLanguageSetting()) {
+        case LanguageSetting::English:
+            return Lang::English;
+        case LanguageSetting::Italian:
+            return Lang::Italian;
+        default: {
+            static const Lang systemLanguage = DetectSystemLanguage();
+            return systemLanguage;
+        }
+    }
+}
+
+const char* Tr(Str id) {
+    const size_t index = static_cast<size_t>(id);
+    if (index >= kStrCount) {
+        return "";
+    }
+    return Pick(kStrings[index]);
+}
+
+const char* DoActionLabel(uint16_t doAction) {
+    if (doAction >= kDoActions.size() || kDoActions[doAction].en == nullptr) {
+        return nullptr;
+    }
+    return Pick(kDoActions[doAction]);
+}
+
+} // namespace Modern

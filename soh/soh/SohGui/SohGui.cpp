@@ -42,6 +42,7 @@
 #include "soh/Enhancements/timesplits/TimeSplits.h"
 #include "soh/Enhancements/timesplits/TimeSplitsSettings.h"
 #include "soh/Enhancements/randomizer/Plandomizer.h"
+#include "soh/Enhancements/Modern/ModernHud.h"
 #include "soh/SohGui/SohModals.h"
 
 namespace SohGui {
@@ -111,6 +112,7 @@ std::shared_ptr<SohModalWindow> mModalWindow;
 std::shared_ptr<Notification::Window> mNotificationWindow;
 std::shared_ptr<TimeDisplayWindow> mTimeDisplayWindow;
 std::shared_ptr<AnchorRoomWindow> mAnchorRoomWindow;
+std::shared_ptr<Modern::HudWindow> mModernHudWindow;
 
 UIWidgets::Colors GetMenuThemeColor() {
     return mSohMenu->GetMenuThemeColor();
@@ -270,6 +272,9 @@ void SetupGuiElements() {
     gui->AddGuiWindow(mTimeDisplayWindow);
     mAnchorRoomWindow = std::make_shared<AnchorRoomWindow>(CVAR_WINDOW("AnchorRoom"), "Anchor Room");
     gui->AddGuiWindow(mAnchorRoomWindow);
+    // Part of the HUD rather than a tool window: drawn whenever OOT Modern is active, never input-capturing.
+    mModernHudWindow = std::make_shared<Modern::HudWindow>(CVAR_WINDOW("ModernHud"), "OOT Modern HUD");
+    gui->AddGuiWindow(mModernHudWindow);
 }
 
 void Destroy() {
@@ -307,6 +312,7 @@ void Destroy() {
     mPlandomizerWindow = nullptr;
     mTimeDisplayWindow = nullptr;
     mAnchorRoomWindow = nullptr;
+    mModernHudWindow = nullptr;
 }
 
 void RegisterPopup(std::string title, std::string message, std::string button1, std::string button2,

@@ -1,0 +1,159 @@
+#include "SohMenu.h"
+#include "SohModals.h"
+#include "UIWidgets.hpp"
+#include "soh/Enhancements/Modern/ModernHud.h"
+#include "soh/Enhancements/Modern/ModernSettings.h"
+#include "soh/Enhancements/Modern/ModernStrings.h"
+
+extern "C" {
+extern PlayState* gPlayState;
+}
+
+namespace SohGui {
+
+extern std::shared_ptr<SohMenu> mSohMenu;
+extern std::shared_ptr<SohModalWindow> mModalWindow;
+using namespace UIWidgets;
+using Modern::Str;
+using Modern::Tr;
+
+namespace {
+
+// Labels are resolved every frame so the OOT Modern language option applies immediately.
+WidgetFunc Localized(Str label, Str tooltip) {
+    return [label, tooltip](WidgetInfo& info) {
+        info.name = Tr(label);
+        info.options->tooltip = Tr(tooltip);
+    };
+}
+
+// Same, and greyed out while the Classic mode is selected (HUD options only affect Modern).
+WidgetFunc LocalizedModernOnly(Str label, Str tooltip) {
+    return [label, tooltip](WidgetInfo& info) {
+        info.name = Tr(label);
+        info.options->tooltip = Tr(tooltip);
+        info.options->disabled = !Modern::IsModernMode();
+        info.options->disabledTooltip = Tr(Str::RequiresModern);
+    };
+}
+
+WidgetFunc LocalizedHeader(Str label) {
+    return [label](WidgetInfo& info) { info.name = Tr(label); };
+}
+
+} // namespace
+
+void SohMenu::AddMenuModern() {
+    AddSidebarEntry("Settings", "OOT Modern", 2);
+    WidgetPath path = { "Settings", "OOT Modern", SECTION_COLUMN_1 };
+
+    // Interface
+    AddWidget(path, "OOT Modern Interface", WIDGET_SEPARATOR_TEXT).PreFunc(LocalizedHeader(Str::SectionInterface));
+    AddWidget(path, "Interface Mode", WIDGET_CVAR_COMBOBOX)
+        .CVar(CVAR_MODERN_MODE)
+        .RaceDisable(false)
+        .PreFunc([](WidgetInfo& info) {
+            Localized(Str::Mode, Str::ModeTooltip)(info);
+            auto options = std::static_pointer_cast<ComboboxOptions>(info.options);
+            options->comboMap = { { static_cast<int32_t>(Modern::UiMode::Classic), Tr(Str::ModeClassic) },
+                                  { static_cast<int32_t>(Modern::UiMode::Modern), Tr(Str::ModeModern) } };
+        })
+        .Options(ComboboxOptions()
+                     .ComboMap({ { 0, "Classic" }, { 1, "Modern" } })
+                     .DefaultIndex(static_cast<uint32_t>(Modern::UiMode::Classic))
+                     .LabelPosition(LabelPositions::Far)
+                     .ComponentAlignment(ComponentAlignments::Right));
+    AddWidget(path, "Interface Scale", WIDGET_CVAR_SLIDER_FLOAT)
+        .CVar(CVAR_MODERN_UI_SCALE)
+        .RaceDisable(false)
+        .PreFunc(Localized(Str::UiScale, Str::UiScaleTooltip))
+        .Options(FloatSliderOptions()
+                     .IsPercentage()
+                     .Min(Modern::kUiScaleMin)
+                     .Max(Modern::kUiScaleMax)
+                     .Step(0.05f)
+                     .DefaultValue(Modern::kUiScaleDefault));
+    AddWidget(path, "Reduced Motion", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_REDUCED_MOTION)
+        .RaceDisable(false)
+        .PreFunc(Localized(Str::ReducedMotion, Str::ReducedMotionTooltip));
+    AddWidget(path, "Interface Language", WIDGET_CVAR_COMBOBOX)
+        .CVar(CVAR_MODERN_LANGUAGE)
+        .RaceDisable(false)
+        .PreFunc([](WidgetInfo& info) {
+            Localized(Str::Language, Str::LanguageTooltip)(info);
+            auto options = std::static_pointer_cast<ComboboxOptions>(info.options);
+            options->comboMap = {
+                { static_cast<int32_t>(Modern::LanguageSetting::Auto), Tr(Str::LanguageAuto) },
+                { static_cast<int32_t>(Modern::LanguageSetting::English), Tr(Str::LanguageEnglish) },
+                { static_cast<int32_t>(Modern::LanguageSetting::Italian), Tr(Str::LanguageItalian) },
+            };
+        })
+        .Options(ComboboxOptions()
+                     .ComboMap({ { 0, "Automatic (system)" }, { 1, "English" }, { 2, "Italiano" } })
+                     .DefaultIndex(static_cast<uint32_t>(Modern::LanguageSetting::Auto))
+                     .LabelPosition(LabelPositions::Far)
+                     .ComponentAlignment(ComponentAlignments::Right));
+
+    // Status
+    AddWidget(path, "OOT Modern Status", WIDGET_SEPARATOR_TEXT).PreFunc(LocalizedHeader(Str::SectionStatus));
+    AddWidget(path, "OOT Modern Status Text", WIDGET_TEXT).PreFunc([](WidgetInfo& info) {
+        if (!Modern::IsModernMode()) {
+            info.name = Tr(Str::StatusClassic);
+        } else if (gPlayState == nullptr) {
+            info.name = std::string(Tr(Str::StatusModern)) + "\n" + Tr(Str::StatusNoGame);
+        } else {
+            info.name = Tr(Str::StatusModern);
+        }
+    });
+    AddWidget(path, "OOT Modern Classic Components", WIDGET_TEXT).PreFunc([](WidgetInfo& info) {
+        info.name = Tr(Str::StatusClassicKept);
+    });
+    AddWidget(path, "Restore OOT Modern Defaults", WIDGET_BUTTON)
+        .RaceDisable(false)
+        .PreFunc(Localized(Str::RestoreDefaults, Str::RestoreDefaultsTooltip))
+        .Callback([](WidgetInfo& info) {
+            mModalWindow->RegisterPopup(Tr(Str::RestoreConfirmTitle), Tr(Str::RestoreConfirmMessage),
+                                        Tr(Str::ButtonRestore), Tr(Str::ButtonCancel),
+                                        []() { Modern::RestoreDefaults(); }, nullptr);
+        });
+
+    // Modern HUD
+    path.column = SECTION_COLUMN_2;
+    AddWidget(path, "OOT Modern HUD", WIDGET_SEPARATOR_TEXT).PreFunc(LocalizedHeader(Str::SectionHud));
+    AddWidget(path, "Modern Hearts", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_HUD_HEARTS)
+        .RaceDisable(false)
+        .PreFunc(LocalizedModernOnly(Str::HudHearts, Str::HudHeartsTooltip))
+        .Options(CheckboxOptions().DefaultValue(true));
+    AddWidget(path, "Modern Magic Meter", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_HUD_MAGIC)
+        .RaceDisable(false)
+        .PreFunc(LocalizedModernOnly(Str::HudMagic, Str::HudMagicTooltip))
+        .Options(CheckboxOptions().DefaultValue(true));
+    AddWidget(path, "Modern Rupees and Keys", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_HUD_COUNTERS)
+        .RaceDisable(false)
+        .PreFunc(LocalizedModernOnly(Str::HudCounters, Str::HudCountersTooltip))
+        .Options(CheckboxOptions().DefaultValue(true));
+    AddWidget(path, "Modern Action Prompts", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_HUD_ACTION_PROMPTS)
+        .RaceDisable(false)
+        .PreFunc(LocalizedModernOnly(Str::HudActionPrompts, Str::HudActionPromptsTooltip))
+        .Options(CheckboxOptions().DefaultValue(true));
+    AddWidget(path, "Modern HUD Numeric Values", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_HUD_SHOW_VALUES)
+        .RaceDisable(false)
+        .PreFunc(LocalizedModernOnly(Str::HudShowValues, Str::HudShowValuesTooltip));
+    AddWidget(path, "Modern HUD Panel Opacity", WIDGET_CVAR_SLIDER_FLOAT)
+        .CVar(CVAR_MODERN_HUD_PANEL_OPACITY)
+        .RaceDisable(false)
+        .PreFunc(LocalizedModernOnly(Str::HudPanelOpacity, Str::HudPanelOpacityTooltip))
+        .Options(FloatSliderOptions().IsPercentage().Step(0.05f).DefaultValue(Modern::kPanelOpacityDefault));
+    AddWidget(path, "Modern HUD Full Width on Ultrawide", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_HUD_ULTRAWIDE_FULL)
+        .RaceDisable(false)
+        .PreFunc(LocalizedModernOnly(Str::HudUltrawideFull, Str::HudUltrawideFullTooltip));
+}
+
+} // namespace SohGui

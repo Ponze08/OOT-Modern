@@ -283,6 +283,9 @@ void SohMenu::AddMenuSettings() {
         AddWidget(path, GetGameVersionString(i), WIDGET_TEXT);
     }
 
+    // OOT Modern (SohMenuModern.cpp), placed right after General
+    AddMenuModern();
+
     // Audio Settings
     path.sidebarName = "Audio";
     path.column = SECTION_COLUMN_1;
