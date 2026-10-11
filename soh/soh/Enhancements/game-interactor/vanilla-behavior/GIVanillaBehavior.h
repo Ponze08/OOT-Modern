@@ -706,6 +706,15 @@ typedef enum {
     // - None
     VB_DRAW_EPONA_BOOST_CARROTS,
 
+    // #### `result`
+    // ```c
+    // true
+    // ```
+    // Evaluated where FileChoose draws the main menu window, the selected-file window and the controls text.
+    // #### `args`
+    // - `*FileChooseContext`
+    VB_DRAW_FILE_SELECT_MENU,
+
     // #### `args`
     // - `Player*` player
     // - `PlayState*` play
@@ -2732,6 +2741,15 @@ typedef enum {
     // #### `args`
     // - None
     VB_RENDER_RUPEE_COUNTER,
+
+    // #### `result`
+    // ```c
+    // true
+    // ```
+    // Only evaluated when the title screen would draw "PRESS START" (copyright fully faded in).
+    // #### `args`
+    // - `*EnMag`
+    VB_RENDER_TITLE_PRESS_START,
 
     // #### `result`
     // ```c

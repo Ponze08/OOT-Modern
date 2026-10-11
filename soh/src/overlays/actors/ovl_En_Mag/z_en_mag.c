@@ -8,6 +8,7 @@
 #include "objects/object_mag/object_mag.h"
 #include <soh/GameVersions.h>
 #include "soh/ResourceManagerHelpers.h"
+#include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 #include <string.h>
 
 #define FLAGS (ACTOR_FLAG_UPDATE_CULLING_DISABLED | ACTOR_FLAG_DRAW_CULLING_DISABLED)
@@ -700,7 +701,7 @@ void EnMag_DrawInner(Actor* thisx, PlayState* play, Gfx** gfxP) {
                 }
             }
         }
-    } else if (this->copyrightAlpha >= 200.0f) {
+    } else if (this->copyrightAlpha >= 200.0f && GameInteractor_Should(VB_RENDER_TITLE_PRESS_START, true, this)) {
         // Draw "PRESS START" Text
         textAlpha = textFadeTimer * 10;
         if (textAlpha >= 255) {
