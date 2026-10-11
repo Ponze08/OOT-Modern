@@ -725,6 +725,16 @@ typedef enum {
     // ```c
     // true
     // ```
+    // When false, KaleidoScope_Draw clips the visual output of the pause pages and info panel; their
+    // update logic (cursor movement, equipping) still runs.
+    // #### `args`
+    // - `*PauseContext`
+    VB_DRAW_KALEIDO_PAGES,
+
+    // #### `result`
+    // ```c
+    // true
+    // ```
     // #### `args`
     // - Player*
     VB_EMPTYING_BOTTLE,

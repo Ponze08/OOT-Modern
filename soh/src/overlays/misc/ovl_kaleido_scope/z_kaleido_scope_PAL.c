@@ -3497,6 +3497,19 @@ void KaleidoScope_DrawGameOver(PlayState* play) {
     CLOSE_DISPS(gfxCtx);
 }
 
+// #region SOH [OOT Modern] Hide the pages' pixels while their draw functions keep running their logic
+static void KaleidoScope_SetPagesScissor(GraphicsContext* gfxCtx, bool hidden) {
+    s32 width = hidden ? 0 : gScreenWidth;
+    s32 height = hidden ? 0 : gScreenHeight;
+
+    OPEN_DISPS(gfxCtx);
+    gDPSetScissor(POLY_OPA_DISP++, G_SC_NON_INTERLACE, 0, 0, width, height);
+    gDPSetScissor(POLY_XLU_DISP++, G_SC_NON_INTERLACE, 0, 0, width, height);
+    gDPSetScissor(OVERLAY_DISP++, G_SC_NON_INTERLACE, 0, 0, width, height);
+    CLOSE_DISPS(gfxCtx);
+}
+// #endregion
+
 void KaleidoScope_Draw(PlayState* play) {
     Input* input = &play->state.input[0];
     PauseContext* pauseCtx = &play->pauseCtx;
@@ -3516,6 +3529,11 @@ void KaleidoScope_Draw(PlayState* play) {
     // gSPSegment(POLY_OPA_DISP++, 0x0D, pauseCtx->iconItemLangSegment);
 
     if (pauseCtx->debugState == 0) {
+        bool hidePages = !GameInteractor_Should(VB_DRAW_KALEIDO_PAGES, true, pauseCtx);
+        if (hidePages) {
+            KaleidoScope_SetPagesScissor(play->state.gfxCtx, true);
+        }
+
         KaleidoScope_SetView(pauseCtx, pauseCtx->eye.x, pauseCtx->eye.y, pauseCtx->eye.z);
 
         Gfx_SetupDL_42Opa(play->state.gfxCtx);
@@ -3530,6 +3548,10 @@ void KaleidoScope_Draw(PlayState* play) {
 
         if (!((pauseCtx->state >= 8) && (pauseCtx->state <= 0x11))) {
             KaleidoScope_DrawInfoPanel(play);
+        }
+
+        if (hidePages) {
+            KaleidoScope_SetPagesScissor(play->state.gfxCtx, false);
         }
     }
 
