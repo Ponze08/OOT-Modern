@@ -122,6 +122,11 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
       "Saving, loading, copy, erase, name entry and options keep the original logic and screens.",
       "Schede dei salvataggi con nome, cuori, medaglioni e statistiche per la selezione partita e la conferma.\n"
       "Salvataggio, caricamento, copia, cancellazione, nome e opzioni mantengono logica e schermate originali." },
+    { "Modern Pause Menu", "Menu di pausa moderno" },
+    { "New Items and Equipment pages with the original icons. Cursor, equipping and C-button assignment\n"
+      "use the original logic and controls. Map and Quest Status pages stay original for now.",
+      "Nuove pagine Oggetti ed Equipaggiamento con le icone originali. Cursore, equipaggiamento e\n"
+      "assegnazione ai pulsanti C usano logica e comandi originali. Mappa e Stato missione restano originali." },
     // HUD
     { "MAX", "MAX" },
     // Title screen
@@ -153,6 +158,23 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
     { "There is no empty file.", "Non ci sono slot vuoti." },
     { "This is an empty file.", "Questo slot " E_GRAVE " vuoto." },
     { "This file is in use.", "Questa partita " E_GRAVE " in uso." },
+    // Pause menu
+    { "Items", "Oggetti" },
+    { "Map", "Mappa" },
+    { "Quest Status", "Missione" },
+    { "Equipment", "Equipaggiamento" },
+    { "Assign", "Assegna" },
+    { "Equip", "Equipaggia" },
+    { "Save", "Salva" },
+    { "Close", "Chiudi" },
+    { "Press a C button to assign", "Premi un pulsante C per assegnare" },
+    { "Press A to equip", "Premi A per equipaggiare" },
+    { "Equipped", "Equipaggiato" },
+    { "Not usable at this age", "Non utilizzabile a questa et" A_GRAVE },
+    { "Swords", "Spade" },
+    { "Shields", "Scudi" },
+    { "Tunics", "Tuniche" },
+    { "Boots", "Stivali" },
 } };
 
 // Indexed by the DoAction enum (z64.h). Original English labels; Italian added for the new UI.

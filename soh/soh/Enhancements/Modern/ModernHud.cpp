@@ -10,6 +10,7 @@
 #include "ModernFonts.h"
 #include "ModernLayout.h"
 #include "ModernOverlay.h"
+#include "ModernPause.h"
 #include "ModernSettings.h"
 #include "ModernStrings.h"
 #include "ModernTheme.h"
@@ -596,7 +597,8 @@ bool IsHudActive() {
 }
 
 void HudWindow::Draw() {
-    if (!sHudActive || gPlayState == nullptr || sVisibleMask == 0) {
+    // The Modern pause menu covers the screen and shows its own information.
+    if (!sHudActive || gPlayState == nullptr || sVisibleMask == 0 || Pause::IsActive()) {
         return;
     }
 

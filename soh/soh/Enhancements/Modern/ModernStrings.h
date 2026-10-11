@@ -63,6 +63,8 @@ enum class Str : uint16_t {
     FrontendTitleTooltip,
     FrontendFileSelect,
     FrontendFileSelectTooltip,
+    FrontendPause,
+    FrontendPauseTooltip,
     // HUD
     HudMax,
     // Title screen
@@ -94,6 +96,23 @@ enum class Str : uint16_t {
     FileSelectWarnNoEmpty,
     FileSelectWarnEmpty,
     FileSelectWarnInUse,
+    // Pause menu
+    PauseTabItems,
+    PauseTabMap,
+    PauseTabQuest,
+    PauseTabEquipment,
+    PauseHintAssign,
+    PauseHintEquip,
+    PauseHintSave,
+    PauseHintClose,
+    PauseAssignLine,
+    PauseEquipLine,
+    PauseEquipped,
+    PauseWrongAge,
+    PauseRowSwords,
+    PauseRowShields,
+    PauseRowTunics,
+    PauseRowBoots,
     COUNT
 };
 

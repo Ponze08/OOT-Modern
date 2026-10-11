@@ -7,6 +7,7 @@
 
 #include "ModernFileSelect.h"
 #include "ModernFonts.h"
+#include "ModernPause.h"
 #include "ModernLayout.h"
 #include "ModernOverlay.h"
 #include "ModernSettings.h"
@@ -168,6 +169,15 @@ static RegisterShipInitFunc initFunc(RegisterModernFrontend,
 } // namespace
 
 void FrontendWindow::Draw() {
+    if (Pause::IsActive()) {
+        Rect image;
+        if (Overlay::ComputeGameImage(&image)) {
+            ImDrawList* dl = Overlay::Begin("OOT Modern Pause", image);
+            Pause::Draw(dl, image);
+            Overlay::End();
+        }
+        return;
+    }
     if (FileSelect::IsActive()) {
         Rect image;
         if (Overlay::ComputeGameImage(&image)) {

@@ -156,6 +156,11 @@ void SohMenu::AddMenuModern() {
         .RaceDisable(false)
         .PreFunc(LocalizedModernOnly(Str::FrontendFileSelect, Str::FrontendFileSelectTooltip))
         .Options(CheckboxOptions().DefaultValue(true));
+    AddWidget(path, "Modern Pause Menu", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_FRONTEND_PAUSE)
+        .RaceDisable(false)
+        .PreFunc(LocalizedModernOnly(Str::FrontendPause, Str::FrontendPauseTooltip))
+        .Options(CheckboxOptions().DefaultValue(true));
 
     // Modern HUD
     AddWidget(path, "OOT Modern HUD", WIDGET_SEPARATOR_TEXT).PreFunc(LocalizedHeader(Str::SectionHud));
