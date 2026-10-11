@@ -98,8 +98,61 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
     { "Restore", "Ripristina" },
     { "Cancel", "Annulla" },
     { "Available with the Modern interface mode.", "Disponibile con la modalit" A_GRAVE " interfaccia Moderna." },
+    { "Graphics", "Grafica" },
+    { "Graphics Profile", "Profilo grafico" },
+    { "Applies a set of existing visual options (frame interpolation, anti-aliasing, level of detail, culling,\n"
+      "3D drops, animated pause Link). Gameplay is not affected.\n"
+      "Original restores the values you had before the first profile. Single options stay editable in\n"
+      "Settings > Graphics and Enhancements > Graphics.",
+      "Applica un gruppo di opzioni visive esistenti (interpolazione dei fotogrammi, antialiasing, livello di\n"
+      "dettaglio, culling, oggetti 3D, Link animato nella pausa). Il gameplay non cambia.\n"
+      "Originale ripristina i valori che avevi prima del primo profilo. Le singole opzioni restano modificabili\n"
+      "in Settings > Graphics ed Enhancements > Graphics." },
+    { "Original", "Originale" },
+    { "Modern (60 FPS, 4x MSAA)", "Moderno (60 FPS, MSAA 4x)" },
+    { "Maximum (refresh rate, 1.5x resolution)", "Massimo (frequenza schermo, risoluzione 1.5x)" },
+    { "Screens", "Schermate" },
+    { "Modern Start and Title Screen", "Avvio e titolo moderni" },
+    { "Skips the boot logos, shows the OOT Modern splash and a new start prompt on the title screen.\n"
+      "The title scene, logo and copyright stay original.",
+      "Salta i loghi iniziali, mostra la schermata OOT Modern e un nuovo invito sulla schermata del titolo.\n"
+      "Scena, logo e copyright del titolo restano originali." },
+    { "Modern File Select", "Selezione partita moderna" },
+    { "Save cards with name, hearts, medallions and stats for the main file select and the open-file prompt.\n"
+      "Saving, loading, copy, erase, name entry and options keep the original logic and screens.",
+      "Schede dei salvataggi con nome, cuori, medaglioni e statistiche per la selezione partita e la conferma.\n"
+      "Salvataggio, caricamento, copia, cancellazione, nome e opzioni mantengono logica e schermate originali." },
     // HUD
     { "MAX", "MAX" },
+    // Title screen
+    { "Press A or Start", "Premi A o Start" },
+    { "The Legend of Zelda: Ocarina of Time", "The Legend of Zelda: Ocarina of Time" },
+    { "OOT Modern - based on Ship of Harkinian", "OOT Modern - basato su Ship of Harkinian" },
+    // File select
+    { "Select a File", "Seleziona una partita" },
+    { "Open this file?", "Aprire questa partita?" },
+    { "File %d", "Slot %d" },
+    { "Empty", "Vuoto" },
+    { "Press A to begin a new adventure.", "Premi A per iniziare una nuova avventura." },
+    { "New Game", "Nuova partita" },
+    { "Copy", "Copia" },
+    { "Erase", "Cancella" },
+    { "Options", "Opzioni" },
+    { "Start", "Inizia" },
+    { "Back", "Indietro" },
+    { "Confirm", "Conferma" },
+    { "Deaths", "Sconfitte" },
+    { "Rupees", "Rupie" },
+    { "Skulltulas", "Skulltula" },
+    { "Magic", "Magia" },
+    { "Master Quest", "Master Quest" },
+    { "Randomizer", "Randomizer" },
+    { "Boss Rush", "Boss Rush" },
+    { "No file to copy.", "Nessuna partita da copiare." },
+    { "No file to erase.", "Nessuna partita da cancellare." },
+    { "There is no empty file.", "Non ci sono slot vuoti." },
+    { "This is an empty file.", "Questo slot " E_GRAVE " vuoto." },
+    { "This file is in use.", "Questa partita " E_GRAVE " in uso." },
 } };
 
 // Indexed by the DoAction enum (z64.h). Original English labels; Italian added for the new UI.

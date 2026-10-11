@@ -4,11 +4,12 @@
 #include <cmath>
 #include <cstdio>
 #include <imgui.h>
-#include <imgui_internal.h>
 #include <libultraship/bridge/consolevariablebridge.h>
 #include <ship/Context.h>
 
+#include "ModernFonts.h"
 #include "ModernLayout.h"
+#include "ModernOverlay.h"
 #include "ModernSettings.h"
 #include "ModernStrings.h"
 #include "ModernTheme.h"
@@ -25,8 +26,6 @@ extern "C" {
 extern PlayState* gPlayState;
 // Declared for C only in OTRGlobals.h.
 float OTRGetDimensionFromRightEdge(float v);
-uint32_t OTRGetGameRenderWidth();
-uint32_t OTRGetGameRenderHeight();
 }
 
 namespace Modern {
@@ -62,7 +61,6 @@ constexpr double kDamageFlashSeconds = 0.35;
 
 struct DrawCtx {
     ImDrawList* dl = nullptr;
-    ImFont* font = nullptr;
     Rect image;
     Rect frame;
     float u = 1.0f;
@@ -106,14 +104,15 @@ Theme::Rgb CosmeticColor(const char* changedCVar, const char* valueCVar, Theme::
 }
 
 float TextWidth(const DrawCtx& ctx, float size, const char* text) {
-    return ctx.font->CalcTextSizeA(size, FLT_MAX, 0.0f, text).x;
+    return FontForSize(size)->CalcTextSizeA(size, FLT_MAX, 0.0f, text).x;
 }
 
 void DrawHudText(const DrawCtx& ctx, float size, ImVec2 pos, Theme::Rgb color, float alpha, const char* text) {
+    ImFont* font = FontForSize(size);
     const float shadow = std::max(1.0f, 1.5f * ctx.u);
-    ctx.dl->AddText(ctx.font, size, ImVec2(pos.x + shadow, pos.y + shadow), Theme::Color(Theme::kOutline, alpha * 0.8f),
+    ctx.dl->AddText(font, size, ImVec2(pos.x + shadow, pos.y + shadow), Theme::Color(Theme::kOutline, alpha * 0.8f),
                     text);
-    ctx.dl->AddText(ctx.font, size, pos, Theme::Color(color, alpha), text);
+    ctx.dl->AddText(font, size, pos, Theme::Color(color, alpha), text);
 }
 
 void DrawPanel(const DrawCtx& ctx, ImVec2 min, ImVec2 max, float alpha) {
@@ -187,7 +186,8 @@ void FormatHealthValue(const DrawCtx& ctx, char* buf, size_t len) {
     static const char* kQuarterUtf8[] = { "", "\xC2\xBC", "\xC2\xBD", "\xC2\xBE" };
     if (quarters == 0) {
         snprintf(buf, len, "%d/%d", whole, capacity);
-    } else if (ctx.font->FindGlyphNoFallback(static_cast<ImWchar>(kQuarterCodepoints[quarters])) != nullptr) {
+    } else if (FontForSize(Theme::kSmallTextSize * ctx.u)
+                   ->FindGlyphNoFallback(static_cast<ImWchar>(kQuarterCodepoints[quarters])) != nullptr) {
         snprintf(buf, len, "%d%s/%d", whole, kQuarterUtf8[quarters], capacity);
     } else {
         snprintf(buf, len, "%d.%02d/%d", whole, quarters * 25, capacity);
@@ -537,80 +537,11 @@ void DrawActionPrompt(const DrawCtx& ctx) {
                       std::max(1.0f, 1.5f * ctx.u));
     const float letterSize = glyph * 0.72f;
     const float letterW = TextWidth(ctx, letterSize, "A");
-    ctx.dl->AddText(ctx.font, letterSize, ImVec2(glyphCenter.x - letterW * 0.5f, glyphCenter.y - letterSize * 0.5f),
+    ctx.dl->AddText(FontForSize(letterSize), letterSize,
+                    ImVec2(glyphCenter.x - letterW * 0.5f, glyphCenter.y - letterSize * 0.5f),
                     Theme::Color(Theme::kTextPrimary, alpha), "A");
     const ImVec2 labelPos(glyphCenter.x + glyph * 0.5f + Theme::kSpaceSm * ctx.u, min.y + (height - textSize) * 0.5f);
     DrawHudText(ctx, textSize, labelPos, Theme::kTextPrimary, alpha, label);
-}
-
-// --- Game image rectangle ---------------------------------------------------------------------------------------
-
-int32_t ComputeIntegerScaleFactor(const Rect& window, uint32_t renderW, uint32_t renderH) {
-    // Mirrors Fast3dGui::GetIntegerScaleFactor (private in libultraship).
-    if (renderW == 0 || renderH == 0 || window.w <= 0.0f) {
-        return 1;
-    }
-    const bool windowWiderThanRender = (window.h / window.w) < (static_cast<float>(renderH) / renderW);
-    int32_t factor;
-    if (!CVarGetInteger(CVAR_PREFIX_ADVANCED_RESOLUTION ".IntegerScale.FitAutomatically", 0)) {
-        factor = CVarGetInteger(CVAR_PREFIX_ADVANCED_RESOLUTION ".IntegerScale.Factor", 1);
-        if (CVarGetInteger(CVAR_PREFIX_ADVANCED_RESOLUTION ".IntegerScale.NeverExceedBounds", 1)) {
-            const int32_t limit = windowWiderThanRender
-                                      ? static_cast<int32_t>(window.h) / static_cast<int32_t>(renderH)
-                                      : static_cast<int32_t>(window.w) / static_cast<int32_t>(renderW);
-            factor = std::min(factor, limit);
-        }
-    } else {
-        factor = windowWiderThanRender ? static_cast<int32_t>(window.h) / static_cast<int32_t>(renderH)
-                                       : static_cast<int32_t>(window.w) / static_cast<int32_t>(renderW);
-        factor += CVarGetInteger(CVAR_PREFIX_ADVANCED_RESOLUTION ".IntegerScale.ExceedBoundsBy", 0);
-    }
-    return std::max(factor, 1);
-}
-
-bool ComputeGameImage(Rect* outImage) {
-    ImGuiWindow* gameWindow = ImGui::FindWindowByName("Main Game");
-    if (gameWindow == nullptr || !gameWindow->WasActive) {
-        return false;
-    }
-    const Rect window = { gameWindow->Pos.x, gameWindow->Pos.y, gameWindow->Size.x, gameWindow->Size.y };
-    Layout::GameImageParams params;
-    params.lowResMode = CVarGetInteger(CVAR_LOW_RES_MODE, 0);
-    params.advancedResolution = CVarGetInteger(CVAR_PREFIX_ADVANCED_RESOLUTION ".Enabled", 0) != 0;
-    params.pixelPerfect = CVarGetInteger(CVAR_PREFIX_ADVANCED_RESOLUTION ".PixelPerfectMode", 0) != 0;
-    params.ignoreAspectCorrection = CVarGetInteger(CVAR_PREFIX_ADVANCED_RESOLUTION ".IgnoreAspectCorrection", 0) != 0;
-    if (params.advancedResolution) {
-        params.renderWidth = OTRGetGameRenderWidth();
-        params.renderHeight = OTRGetGameRenderHeight();
-        if (params.pixelPerfect) {
-            params.integerScaleFactor = ComputeIntegerScaleFactor(window, params.renderWidth, params.renderHeight);
-        }
-    }
-    *outImage = Layout::ComputeGameImageRect(window, params);
-    return !outImage->IsEmpty();
-}
-
-// The HUD belongs to the game image: keep it directly above the dock host that contains "Main Game"
-// and below every other ImGui window (port menu, trackers, popups), whatever their creation order.
-void KeepBehindOtherWindows(ImGuiWindow* self) {
-    ImGuiWindow* deck = ImGui::FindWindowByName("Main - Deck");
-    if (deck == nullptr) {
-        return;
-    }
-    ImVector<ImGuiWindow*>& windows = ImGui::GetCurrentContext()->Windows;
-    const int deckIndex = windows.index_from_ptr(windows.find(deck));
-    // Child and docked windows render with their root (docked "Main Game" belongs to the deck), so only
-    // the first root window above the deck matters.
-    for (int i = deckIndex + 1; i < windows.Size; i++) {
-        ImGuiWindow* candidate = windows[i];
-        if (candidate->RootWindow != candidate) {
-            continue;
-        }
-        if (candidate != self) {
-            ImGui::BringWindowToDisplayBehind(self, candidate);
-        }
-        return;
-    }
 }
 
 // --- Hook registration ------------------------------------------------------------------------------------------
@@ -670,7 +601,7 @@ void HudWindow::Draw() {
     }
 
     Rect image;
-    if (!ComputeGameImage(&image)) {
+    if (!Overlay::ComputeGameImage(&image)) {
         return;
     }
 
@@ -686,22 +617,8 @@ void HudWindow::Draw() {
     ctx.reducedMotion = IsReducedMotion();
     ctx.showValues = CVarGetInteger(CVAR_MODERN_HUD_SHOW_VALUES, 0) != 0;
     ctx.time = ImGui::GetTime();
-    ctx.font = (OTRGlobals::Instance != nullptr && OTRGlobals::Instance->fontStandardLargest != nullptr)
-                   ? OTRGlobals::Instance->fontStandardLargest
-                   : ImGui::GetFont();
 
-    ImGui::SetNextWindowViewport(ImGui::GetMainViewport()->ID);
-    ImGui::SetNextWindowPos(ImVec2(image.x, image.y), ImGuiCond_Always);
-    ImGui::SetNextWindowSize(ImVec2(image.w, image.h), ImGuiCond_Always);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::Begin("OOT Modern HUD", nullptr,
-                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground |
-                     ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings |
-                     ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoMove);
-    ImGui::PopStyleVar(2);
-    KeepBehindOtherWindows(ImGui::GetCurrentWindow());
-    ctx.dl = ImGui::GetWindowDrawList();
+    ctx.dl = Overlay::Begin("OOT Modern HUD", image);
 
     const HeartsLayout hearts = ComputeHeartsLayout(ctx);
     if (sVisibleMask & HUD_LIFE) {
@@ -718,7 +635,7 @@ void HudWindow::Draw() {
         DrawActionPrompt(ctx);
     }
 
-    ImGui::End();
+    Overlay::End();
 }
 
 } // namespace Modern

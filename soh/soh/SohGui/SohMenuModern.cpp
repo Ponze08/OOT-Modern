@@ -1,6 +1,7 @@
 #include "SohMenu.h"
 #include "SohModals.h"
 #include "UIWidgets.hpp"
+#include "soh/Enhancements/Modern/ModernGraphics.h"
 #include "soh/Enhancements/Modern/ModernHud.h"
 #include "soh/Enhancements/Modern/ModernSettings.h"
 #include "soh/Enhancements/Modern/ModernStrings.h"
@@ -95,6 +96,30 @@ void SohMenu::AddMenuModern() {
                      .LabelPosition(LabelPositions::Far)
                      .ComponentAlignment(ComponentAlignments::Right));
 
+    // Graphics
+    AddWidget(path, "OOT Modern Graphics", WIDGET_SEPARATOR_TEXT).PreFunc(LocalizedHeader(Str::SectionGraphics));
+    AddWidget(path, "Graphics Profile", WIDGET_CVAR_COMBOBOX)
+        .CVar(CVAR_MODERN_GRAPHICS_PROFILE)
+        .RaceDisable(false)
+        .PreFunc([](WidgetInfo& info) {
+            Localized(Str::GraphicsProfile, Str::GraphicsProfileTooltip)(info);
+            auto options = std::static_pointer_cast<ComboboxOptions>(info.options);
+            options->comboMap = {
+                { static_cast<int32_t>(Modern::GraphicsProfile::Original), Tr(Str::GraphicsOriginal) },
+                { static_cast<int32_t>(Modern::GraphicsProfile::Modern), Tr(Str::GraphicsModern) },
+                { static_cast<int32_t>(Modern::GraphicsProfile::Maximum), Tr(Str::GraphicsMaximum) },
+            };
+        })
+        .Callback([](WidgetInfo& info) {
+            Modern::ApplyGraphicsProfile(static_cast<Modern::GraphicsProfile>(
+                CVarGetInteger(CVAR_MODERN_GRAPHICS_PROFILE, static_cast<int32_t>(Modern::GraphicsProfile::Original))));
+        })
+        .Options(ComboboxOptions()
+                     .ComboMap({ { 0, "Original" }, { 1, "Modern" }, { 2, "Maximum" } })
+                     .DefaultIndex(static_cast<uint32_t>(Modern::GraphicsProfile::Original))
+                     .LabelPosition(LabelPositions::Far)
+                     .ComponentAlignment(ComponentAlignments::Right));
+
     // Status
     AddWidget(path, "OOT Modern Status", WIDGET_SEPARATOR_TEXT).PreFunc(LocalizedHeader(Str::SectionStatus));
     AddWidget(path, "OOT Modern Status Text", WIDGET_TEXT).PreFunc([](WidgetInfo& info) {
@@ -118,8 +143,21 @@ void SohMenu::AddMenuModern() {
                                         []() { Modern::RestoreDefaults(); }, nullptr);
         });
 
-    // Modern HUD
+    // Screens
     path.column = SECTION_COLUMN_2;
+    AddWidget(path, "OOT Modern Screens", WIDGET_SEPARATOR_TEXT).PreFunc(LocalizedHeader(Str::SectionScreens));
+    AddWidget(path, "Modern Start and Title Screen", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_FRONTEND_TITLE)
+        .RaceDisable(false)
+        .PreFunc(LocalizedModernOnly(Str::FrontendTitle, Str::FrontendTitleTooltip))
+        .Options(CheckboxOptions().DefaultValue(true));
+    AddWidget(path, "Modern File Select", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_FRONTEND_FILESELECT)
+        .RaceDisable(false)
+        .PreFunc(LocalizedModernOnly(Str::FrontendFileSelect, Str::FrontendFileSelectTooltip))
+        .Options(CheckboxOptions().DefaultValue(true));
+
+    // Modern HUD
     AddWidget(path, "OOT Modern HUD", WIDGET_SEPARATOR_TEXT).PreFunc(LocalizedHeader(Str::SectionHud));
     AddWidget(path, "Modern Hearts", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_MODERN_HUD_HEARTS)

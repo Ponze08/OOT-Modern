@@ -40,6 +40,7 @@
 #include "soh/Enhancements/randomizer/settings.h"
 #include "soh/Enhancements/savestates.h"
 #include "soh/Enhancements/speedrun/Speedrun.h"
+#include "soh/Enhancements/Modern/ModernFonts.h"
 #include "frame_interpolation.h"
 #include "SohGui/SohMenu.h"
 #include "SohGui/SohGui.hpp"
@@ -326,6 +327,8 @@ OTRGlobals::OTRGlobals() {
         fontStandardLarger = CreateFontWithSize(20.0f, "fonts/Montserrat-Regular.ttf");
         fontStandardLargest = CreateFontWithSize(24.0f, "fonts/Montserrat-Regular.ttf");
         fontJapanese = CreateFontWithSize(24.0f, "fonts/NotoSansJP-Regular.ttf", true);
+        // OOT Modern: large face for title, menus and big HUD text
+        Modern::SetDisplayFont(CreateFontWithSize(64.0f, "fonts/Montserrat-Regular.ttf"));
         ImGui::GetIO().FontDefault = fontStandardLarger;
     }
 

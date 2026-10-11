@@ -5,6 +5,7 @@
 #include <ship/Context.h>
 #include <ship/window/Window.h>
 
+#include "ModernGraphics.h"
 #include "soh/ShipInit.hpp"
 
 namespace Modern {
@@ -44,6 +45,9 @@ float GetPanelOpacity() {
 }
 
 void RestoreDefaults() {
+    // Put back the player's own graphics values before forgetting the profile.
+    ApplyGraphicsProfile(GraphicsProfile::Original);
+    CVarClear(CVAR_MODERN_GRAPHICS_PROFILE);
     for (const char* cvar : kAllCVars) {
         CVarClear(cvar);
     }
