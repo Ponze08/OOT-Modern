@@ -14,6 +14,7 @@
 // UTF-8 sequences spelled out: this target is not compiled with /utf-8 on MSVC.
 #define A_GRAVE "\xC3\xA0"
 #define E_GRAVE "\xC3\xA8"
+#define I_GRAVE "\xC3\xAC"
 
 namespace Modern {
 
@@ -175,6 +176,19 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
     { "Shields", "Scudi" },
     { "Tunics", "Tuniche" },
     { "Boots", "Stivali" },
+    { "Listen", "Ascolta" },
+    { "Press A to hear it", "Premi A per ascoltarla" },
+    { "Listen...", "Ascolta..." },
+    { "Now play it", "Ora suonala tu" },
+    { "Well played!", "Melodia corretta!" },
+    { "Wrong note, try again", "Nota sbagliata, riprova" },
+    { "Pieces of Heart", "Frammenti di cuore" },
+    { "Collected", "Raccolti" },
+    { "Would you like to save?", "Vuoi salvare la partita?" },
+    { "Yes", "S" I_GRAVE },
+    { "No", "No" },
+    { "Game saved.", "Partita salvata." },
+    { "Confirm", "Conferma" },
 } };
 
 // Indexed by the DoAction enum (z64.h). Original English labels; Italian added for the new UI.

@@ -113,6 +113,19 @@ enum class Str : uint16_t {
     PauseRowShields,
     PauseRowTunics,
     PauseRowBoots,
+    PauseHintListen,
+    PauseSongListenLine,
+    PauseSongListening,
+    PauseSongYourTurn,
+    PauseSongCorrect,
+    PauseSongWrong,
+    PauseHeartPieces,
+    PauseCollected,
+    PauseSavePrompt,
+    PauseSaveYes,
+    PauseSaveNo,
+    PauseSaved,
+    PauseHintConfirm,
     COUNT
 };
 

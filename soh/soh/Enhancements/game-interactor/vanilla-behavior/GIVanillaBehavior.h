@@ -725,8 +725,8 @@ typedef enum {
     // ```c
     // true
     // ```
-    // When false, KaleidoScope_Draw clips the visual output of the pause pages and info panel; their
-    // update logic (cursor movement, equipping) still runs.
+    // When false, KaleidoScope_Draw clips the visual output of the pause pages (their update logic, such as
+    // cursor movement and equipping, still runs) and skips the draw-only info panel.
     // #### `args`
     // - `*PauseContext`
     VB_DRAW_KALEIDO_PAGES,
@@ -2751,6 +2751,16 @@ typedef enum {
     // #### `args`
     // - None
     VB_RENDER_RUPEE_COUNTER,
+
+    // #### `result`
+    // ```c
+    // true
+    // ```
+    // B/A/C/D-pad buttons, their icons, ammo and labels, and the pause menu equip animation. When false
+    // they are clipped (their state updates still run).
+    // #### `args`
+    // - None
+    VB_RENDER_ITEM_BUTTONS,
 
     // #### `result`
     // ```c

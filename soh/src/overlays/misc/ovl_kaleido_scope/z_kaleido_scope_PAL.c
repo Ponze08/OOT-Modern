@@ -3530,11 +3530,12 @@ void KaleidoScope_Draw(PlayState* play) {
 
     if (pauseCtx->debugState == 0) {
         bool hidePages = !GameInteractor_Should(VB_DRAW_KALEIDO_PAGES, true, pauseCtx);
+
+        KaleidoScope_SetView(pauseCtx, pauseCtx->eye.x, pauseCtx->eye.y, pauseCtx->eye.z);
+        // Applying the view resets the scissor, so the hidden one goes after it.
         if (hidePages) {
             KaleidoScope_SetPagesScissor(play->state.gfxCtx, true);
         }
-
-        KaleidoScope_SetView(pauseCtx, pauseCtx->eye.x, pauseCtx->eye.y, pauseCtx->eye.z);
 
         Gfx_SetupDL_42Opa(play->state.gfxCtx);
         KaleidoScope_InitVertices(play, play->state.gfxCtx);
@@ -3546,7 +3547,8 @@ void KaleidoScope_Draw(PlayState* play) {
 
         KaleidoScope_SetView(pauseCtx, 0.0f, 0.0f, 64.0f);
 
-        if (!((pauseCtx->state >= 8) && (pauseCtx->state <= 0x11))) {
+        // The info panel only draws, so it is skipped rather than clipped.
+        if (!((pauseCtx->state >= 8) && (pauseCtx->state <= 0x11)) && !hidePages) {
             KaleidoScope_DrawInfoPanel(play);
         }
 

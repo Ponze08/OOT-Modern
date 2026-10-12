@@ -28,15 +28,12 @@ extern "C" {
 #include "variables.h"
 #include "src/overlays/misc/ovl_kaleido_scope/z_kaleido_scope.h"
 extern PlayState* gPlayState;
-// Declared for C only in OTRGlobals.h.
-float OTRGetDimensionFromRightEdge(float v);
 }
 
 namespace Modern::Pause {
 
 namespace {
 
-using Layout::Point;
 using Layout::Rect;
 
 bool sOn = false;
@@ -52,9 +49,30 @@ const uint8_t kAdultUpgrades[4] = { UPG_QUIVER, UPG_BOMB_BAG, UPG_STRENGTH, UPG_
 const uint8_t kChildUpgradeItemBases[4] = { ITEM_BULLET_BAG_30, ITEM_BOMB_BAG_20, ITEM_BRACELET, ITEM_SCALE_SILVER };
 const uint8_t kAdultUpgradeItemBases[4] = { ITEM_QUIVER_30, ITEM_BOMB_BAG_20, ITEM_BRACELET, ITEM_SCALE_SILVER };
 
+bool PageSupported(int32_t page) {
+    return page == PAUSE_ITEM || page == PAUSE_EQUIP || page == PAUSE_QUEST;
+}
+
+// Page reached at the end of a page rotation (D_8082ABEC in z_kaleido_scope_PAL.c): even modes go right (R).
+int32_t SwitchDestination(const PauseContext* pauseCtx) {
+    return (pauseCtx->mode % 2 == 0) ? (pauseCtx->pageIndex + 1) % 4 : (pauseCtx->pageIndex + 3) % 4;
+}
+
 bool ModernHandles(const PauseContext* pauseCtx) {
-    return pauseCtx->state == 6 && pauseCtx->debugState == 0 &&
-           (pauseCtx->pageIndex == PAUSE_ITEM || pauseCtx->pageIndex == PAUSE_EQUIP);
+    if (pauseCtx->debugState != 0 || !PageSupported(pauseCtx->pageIndex)) {
+        return false;
+    }
+    switch (pauseCtx->state) {
+        case 4:    // opening
+        case 5:    // opening, fade completes
+        case 7:    // save prompt
+        case 0x12: // closing
+            return true;
+        case 6:
+            return pauseCtx->unk_1E4 != 1 || PageSupported(SwitchDestination(pauseCtx));
+        default:
+            return false;
+    }
 }
 
 std::shared_ptr<Fast::Fast3dGui> Gui() {
@@ -110,7 +128,7 @@ void Glyph(ImDrawList* dl, ImVec2 center, float diameter, const char* label, The
                 Theme::Color(color.r + color.g > 400 ? Theme::kBackground : Theme::kTextPrimary, alpha), label);
 }
 
-// Small C-button badge with an arrow (0 = left, 1 = down, 2 = right), like the classic C buttons.
+// Small C-button badge with an arrow (0 = left, 1 = down, 2 = right, 3 = up), like the classic C buttons.
 void CBadge(ImDrawList* dl, ImVec2 center, float diameter, int direction, float alpha) {
     dl->AddCircleFilled(center, diameter * 0.5f, Theme::Color(kCButtonColor, alpha), 24);
     dl->AddCircle(center, diameter * 0.5f, Theme::Color(Theme::kOutline, alpha), 24, std::max(1.0f, diameter * 0.06f));
@@ -124,6 +142,10 @@ void CBadge(ImDrawList* dl, ImVec2 center, float diameter, int direction, float 
         a = ImVec2(center.x, center.y + r);
         b = ImVec2(center.x - r, center.y - r * 0.7f);
         c = ImVec2(center.x + r, center.y - r * 0.7f);
+    } else if (direction == 3) {
+        a = ImVec2(center.x, center.y - r);
+        b = ImVec2(center.x + r, center.y + r * 0.7f);
+        c = ImVec2(center.x - r, center.y + r * 0.7f);
     } else {
         a = ImVec2(center.x + r, center.y);
         b = ImVec2(center.x - r * 0.7f, center.y - r);
@@ -163,20 +185,14 @@ struct PauseLayout {
     float alpha = 1.0f;
     double now = 0.0;
     bool reducedMotion = false;
-    ImVec2 clusterMin; // classic B/A/C buttons, kept visible for C assignment feedback
-    ImVec2 clusterMax;
     float contentTop = 0.0f;
     float contentBottom = 0.0f;
 };
 
 void DrawDim(ImDrawList* dl, const PauseLayout& L) {
-    const ImU32 dim = Theme::Color(Theme::kBackground, L.alpha * 0.55f);
-    const Rect& im = L.image;
-    // Everything except the classic button cluster.
-    dl->AddRectFilled(ImVec2(im.x, im.y), ImVec2(im.Right(), L.clusterMin.y), dim);
-    dl->AddRectFilled(ImVec2(im.x, L.clusterMax.y), ImVec2(im.Right(), im.Bottom()), dim);
-    dl->AddRectFilled(ImVec2(im.x, L.clusterMin.y), ImVec2(L.clusterMin.x, L.clusterMax.y), dim);
-    dl->AddRectFilled(ImVec2(L.clusterMax.x, L.clusterMin.y), ImVec2(im.Right(), L.clusterMax.y), dim);
+    // The classic B/A/C buttons are clipped too (VB_RENDER_ITEM_BUTTONS): C assignments show as badges.
+    dl->AddRectFilled(ImVec2(L.image.x, L.image.y), ImVec2(L.image.Right(), L.image.Bottom()),
+                      Theme::Color(Theme::kBackground, L.alpha * 0.6f));
 }
 
 void DrawTabs(ImDrawList* dl, const PauseLayout& L, int pageIndex, int specialPos) {
@@ -184,7 +200,7 @@ void DrawTabs(ImDrawList* dl, const PauseLayout& L, int pageIndex, int specialPo
     const float u = L.u;
     const float glyph = 38.0f * u;
     const float left = L.frame.x + L.m;
-    const float right = std::min(L.clusterMin.x - L.m * 0.5f, L.frame.Right() - L.m);
+    const float right = L.frame.Right() - L.m;
     const float y = L.frame.y + L.m;
     const float tabH = 54.0f * u;
     const float gap = 10.0f * u;
@@ -234,18 +250,48 @@ float DrawHint(ImDrawList* dl, ImVec2 pos, float u, const char* letter, Theme::R
     return glyph + 8.0f * u + TextWidth(ts, label);
 }
 
-void DrawHintBar(ImDrawList* dl, const PauseLayout& L, bool itemsPage) {
+// `primary`: the page's own A/C action (nullptr when the cursor is on nothing usable).
+void DrawHintBar(ImDrawList* dl, const PauseLayout& L, int32_t page, bool primary) {
     const float u = L.u;
     float x = L.frame.x + L.m;
     const float y = L.frame.Bottom() - L.m - 34.0f * u;
     const float gap = 30.0f * u;
-    if (itemsPage) {
+    if (page == PAUSE_ITEM) {
         x += DrawHint(dl, ImVec2(x, y), u, "C", kCButtonColor, Tr(Str::PauseHintAssign), L.alpha) + gap;
-    } else {
+    } else if (page == PAUSE_EQUIP) {
         x += DrawHint(dl, ImVec2(x, y), u, "A", kAButtonColor, Tr(Str::PauseHintEquip), L.alpha) + gap;
+    } else if (page == PAUSE_QUEST && primary) {
+        x += DrawHint(dl, ImVec2(x, y), u, "A", kAButtonColor, Tr(Str::PauseHintListen), L.alpha) + gap;
     }
     x += DrawHint(dl, ImVec2(x, y), u, "B", kBButtonColor, Tr(Str::PauseHintSave), L.alpha) + gap;
     DrawHint(dl, ImVec2(x, y), u, "St", Theme::kTextSecondary, Tr(Str::PauseHintClose), L.alpha);
+}
+
+// Health and rupees on the right of the hint bar (the HUD is hidden under the menu).
+void DrawStatus(ImDrawList* dl, const PauseLayout& L) {
+    const float u = L.u;
+    const float ts = 28.0f * u;
+    const float iconH = 32.0f * u;
+    const float cy = L.frame.Bottom() - L.m - 17.0f * u;
+    const float thickness = std::max(1.0f, 1.5f * u);
+
+    char rupees[12];
+    snprintf(rupees, sizeof(rupees), "%d", std::max<int32_t>(gSaveContext.rupees, 0));
+    const bool walletFull = gSaveContext.rupees == CUR_CAPACITY(UPG_WALLET);
+    float x = L.frame.Right() - L.m - TextWidth(ts, rupees);
+    Text(dl, ts, ImVec2(x, cy - ts * 0.55f), walletFull ? Theme::kWalletFull : Theme::kTextPrimary, L.alpha, rupees);
+    x -= 8.0f * u + iconH * 0.32f;
+    Overlay::DrawRupee(dl, ImVec2(x, cy), iconH, Theme::Color(Theme::Rgb{ 0xC8, 0xFF, 0x64 }, L.alpha),
+                       Theme::Color(Theme::kTextPrimary, L.alpha * 0.35f), Theme::Color(Theme::kOutline, L.alpha),
+                       thickness);
+
+    char health[24];
+    Overlay::FormatHealth(health, sizeof(health), ts);
+    x -= iconH * 0.32f + 30.0f * u + TextWidth(ts, health);
+    Text(dl, ts, ImVec2(x, cy - ts * 0.55f), Theme::kTextPrimary, L.alpha, health);
+    x -= 8.0f * u + iconH;
+    Overlay::DrawHeart(dl, x, cy - iconH * 0.5f, iconH, Theme::Color(Theme::kHealth, L.alpha),
+                       Theme::Color(Theme::kOutline, L.alpha), thickness);
 }
 
 // Detail panel: large icon, original item name (game language), state line.
@@ -342,7 +388,7 @@ void DrawItemsPage(ImDrawList* dl, const PauseLayout& L, const PauseContext* pau
     }
 
     const float detailLeft = left + cols * tile + (cols - 1) * gap + 28.0f * u;
-    const ImVec2 dmin(detailLeft, std::max(L.contentTop, L.clusterMax.y + L.m * 0.5f));
+    const ImVec2 dmin(detailLeft, L.contentTop);
     const ImVec2 dmax(L.frame.Right() - L.m, L.contentTop + rows * tile + (rows - 1) * gap);
     if (dmax.x - dmin.x > 160.0f * u && dmax.y - dmin.y > 160.0f * u) {
         const int32_t item = cursorOnGrid ? pauseCtx->cursorItem[PAUSE_ITEM] : PAUSE_ITEM_NONE;
@@ -430,7 +476,7 @@ void DrawEquipmentPage(ImDrawList* dl, const PauseLayout& L, const PauseContext*
     }
 
     const float detailLeft = left + 4 * tile + 3 * gap + 28.0f * u;
-    const ImVec2 dmin(detailLeft, std::max(L.contentTop, L.clusterMax.y + L.m * 0.5f));
+    const ImVec2 dmin(detailLeft, L.contentTop);
     const ImVec2 dmax(L.frame.Right() - L.m, L.contentTop + 4 * tile + 3 * gap);
     if (dmax.x - dmin.x > 160.0f * u && dmax.y - dmin.y > 160.0f * u) {
         const int32_t item = cursorOnGrid ? pauseCtx->cursorItem[PAUSE_EQUIP] : PAUSE_ITEM_NONE;
@@ -446,11 +492,350 @@ void DrawEquipmentPage(ImDrawList* dl, const PauseLayout& L, const PauseContext*
     }
 }
 
+// --- Quest Status page -------------------------------------------------------------------------------------------
+
+// Cursor points of z_kaleido_collect.c, laid out like the original page (top-left corners in page units, y up,
+// from D_8082B138 / D_8082B198 in z_kaleido_scope_PAL.c) so that stick navigation matches what is on screen.
+constexpr int kQuestPoints = 25;
+constexpr int kQuestHeartPoint = 24;
+const int16_t kQuestX[kQuestPoints] = { 74,   74,  46,  18,  18,  46,  -108, -90, -72,  -54, -36, -18, -108,
+                                        -90, -72, -54, -36, -18, 20,  46,   72,  -110, -86, -110, -54 };
+const int16_t kQuestY[kQuestPoints] = { 38, 6, -12, 6, 38, 56, -20, -20, -20, -20, -20, -20, 2,
+                                        2,  2, 2,   2, 2,  -46, -46, -46, 58, 58,  34,  58 };
+constexpr float kQuestLeft = -112.0f;
+constexpr float kQuestTop = 60.0f;
+constexpr float kQuestWidth = 212.0f;
+constexpr float kQuestHeight = 132.0f;
+
+bool IsSongPoint(int point) {
+    return point >= QUEST_SONG_MINUET && point < QUEST_KOKIRI_EMERALD;
+}
+
+bool QuestOwned(int point) {
+    if (point == kQuestHeartPoint) {
+        return (gSaveContext.inventory.questItems & 0xF0000000) != 0;
+    }
+    return point >= 0 && point < kQuestHeartPoint && CHECK_QUEST_ITEM(point) != 0;
+}
+
+int32_t QuestItemId(int point) {
+    if (point < QUEST_SONG_MINUET) {
+        return ITEM_MEDALLION_FOREST + point;
+    }
+    if (point >= QUEST_KOKIRI_EMERALD && point <= QUEST_ZORA_SAPPHIRE) {
+        return ITEM_KOKIRI_EMERALD + point - QUEST_KOKIRI_EMERALD;
+    }
+    switch (point) {
+        case QUEST_STONE_OF_AGONY:
+            return ITEM_STONE_OF_AGONY;
+        case QUEST_GERUDO_CARD:
+            return ITEM_GERUDO_CARD;
+        case QUEST_SKULL_TOKEN:
+            return ITEM_SKULL_TOKEN;
+        default:
+            return -1;
+    }
+}
+
+// Note icon tinted with the original per-song color (ImGuiUtils registers these from gSongNoteTex).
+ImTextureID SongTexture(int point) {
+    auto gui = Gui();
+    if (gui == nullptr) {
+        return nullptr;
+    }
+    for (const auto& entry : vanillaSongMapping) {
+        if (static_cast<int>(entry.id) == point) {
+            return gui->GetTextureByName(entry.name);
+        }
+    }
+    return nullptr;
+}
+
+void SongIcon(ImDrawList* dl, int point, ImVec2 center, float height, float alpha) {
+    ImTextureID tex = SongTexture(point);
+    if (tex == nullptr) {
+        return;
+    }
+    const float width = height * 16.0f / 24.0f;
+    dl->AddImage(tex, ImVec2(center.x - width * 0.5f, center.y - height * 0.5f),
+                 ImVec2(center.x + width * 0.5f, center.y + height * 0.5f), ImVec2(0, 0), ImVec2(1, 1),
+                 IM_COL32(255, 255, 255, static_cast<int>(alpha * 255.0f)));
+}
+
+// Heart outline filled by quarters, like the life meter (pieces 0..3).
+void HeartPieces(ImDrawList* dl, ImVec2 center, float size, int pieces, float alpha) {
+    const float x = center.x - size * 0.5f;
+    const float y = center.y - size * 0.5f;
+    const float thickness = std::max(1.5f, size * 0.035f);
+    Overlay::DrawHeart(dl, x, y, size, Theme::Color(Theme::kBackground, alpha * 0.7f),
+                       Theme::Color(Theme::kTextSecondary, alpha * 0.8f), thickness);
+    if (pieces > 0) {
+        const float fraction = Layout::HeartQuarterWidthFractions()[std::min(pieces, 3) - 1];
+        dl->PushClipRect(ImVec2(x, y), ImVec2(x + size * fraction, y + size), true);
+        Overlay::DrawHeart(dl, x, y, size, Theme::Color(Theme::kHealth, alpha), Theme::Color(Theme::kOutline, alpha),
+                           thickness);
+        dl->PopClipRect();
+    }
+}
+
+// Ocarina button glyph: A (blue disc) or a C arrow badge.
+void NoteGlyph(ImDrawList* dl, ImVec2 center, float diameter, uint8_t button, float alpha) {
+    switch (button) {
+        case OCARINA_BTN_A:
+            Glyph(dl, center, diameter, "A", kAButtonColor, alpha);
+            break;
+        case OCARINA_BTN_C_DOWN:
+            CBadge(dl, center, diameter, 1, alpha);
+            break;
+        case OCARINA_BTN_C_RIGHT:
+            CBadge(dl, center, diameter, 2, alpha);
+            break;
+        case OCARINA_BTN_C_LEFT:
+            CBadge(dl, center, diameter, 0, alpha);
+            break;
+        case OCARINA_BTN_C_UP:
+            CBadge(dl, center, diameter, 3, alpha);
+            break;
+        default:
+            break;
+    }
+}
+
+struct SongState {
+    const char* line = nullptr;
+    Theme::Rgb color = Theme::kAccent;
+    int lit = -1; // notes already played (playback or player); -1 = all shown normally
+};
+
+// Mirrors the song demo/practice flow of KaleidoScope_DrawQuestStatus (pauseCtx->unk_1E4: 8 notes shown,
+// 9/2 playback, 4/5 player's turn, 6 result).
+SongState CurrentSongState(const PauseContext* pauseCtx) {
+    SongState st;
+    const OcarinaStaff* staff = pauseCtx->ocarinaStaff;
+    switch (pauseCtx->unk_1E4) {
+        case 9:
+            st.line = Tr(Str::PauseSongListening);
+            st.lit = 0;
+            break;
+        case 2:
+            st.line = Tr(Str::PauseSongListening);
+            st.lit = staff != nullptr ? staff->pos : 0;
+            break;
+        case 4:
+        case 5:
+            st.line = Tr(Str::PauseSongYourTurn);
+            st.lit = (pauseCtx->unk_1E4 == 5 && staff != nullptr) ? staff->pos : 0;
+            break;
+        case 6:
+            if (staff != nullptr && staff->state == pauseCtx->ocarinaSongIdx) {
+                st.line = Tr(Str::PauseSongCorrect);
+                st.color = Theme::kWalletFull;
+            } else {
+                st.line = Tr(Str::PauseSongWrong);
+                st.color = Theme::kHealth;
+            }
+            break;
+        default:
+            st.line = Tr(Str::PauseSongListenLine);
+            break;
+    }
+    return st;
+}
+
+void DrawQuestDetail(ImDrawList* dl, const PauseLayout& L, ImVec2 min, ImVec2 max, const PauseContext* pauseCtx) {
+    const float u = L.u;
+    dl->AddRectFilled(min, max, Theme::Color(Theme::kPanel, L.alpha * 0.85f), 14.0f * u);
+    dl->AddRect(min, max, Theme::Color(Theme::kTextSecondary, L.alpha * 0.22f), 14.0f * u, 0, std::max(1.0f, u));
+    const int point = pauseCtx->cursorPoint[PAUSE_QUEST];
+    if (pauseCtx->cursorSpecialPos != 0 || point < 0 || point >= kQuestPoints || !QuestOwned(point)) {
+        return;
+    }
+    const float pad = 26.0f * u;
+    const float width = max.x - min.x;
+    const float iconSize = std::min(130.0f * u, width * 0.45f);
+    const ImVec2 iconCenter((min.x + max.x) * 0.5f, min.y + pad + iconSize * 0.5f);
+
+    std::string name;
+    char line[48] = { 0 };
+    Theme::Rgb lineColor = Theme::kTextSecondary;
+    if (point == kQuestHeartPoint) {
+        const int pieces = static_cast<int>((gSaveContext.inventory.questItems & 0xF0000000) >> 28);
+        HeartPieces(dl, iconCenter, iconSize, pieces, L.alpha);
+        name = Tr(Str::PauseHeartPieces);
+        snprintf(line, sizeof(line), "%d / 4", pieces);
+    } else if (IsSongPoint(point)) {
+        SongIcon(dl, point, iconCenter, iconSize, L.alpha);
+        name = SohUtils::GetQuestItemName(point);
+    } else {
+        Icon(dl, QuestItemId(point), iconCenter, iconSize, false, L.alpha);
+        name = SohUtils::GetQuestItemName(point);
+        if (point == QUEST_SKULL_TOKEN) {
+            snprintf(line, sizeof(line), "%s: %d", Tr(Str::PauseCollected), gSaveContext.inventory.gsTokens);
+            lineColor = gSaveContext.inventory.gsTokens >= 100 ? Theme::kWalletFull : Theme::kTextSecondary;
+        }
+    }
+
+    float ts = 38.0f * u;
+    while (ts > 18.0f * u && TextWidth(ts, name.c_str()) > width - pad * 2.0f) {
+        ts -= 1.0f * u;
+    }
+    float y = min.y + pad * 2.0f + iconSize;
+    Text(dl, ts, ImVec2((min.x + max.x - TextWidth(ts, name.c_str())) * 0.5f, y), Theme::kTextPrimary, L.alpha,
+         name.c_str());
+    y += ts + 14.0f * u;
+
+    if (IsSongPoint(point)) {
+        const int songIdx = gOcarinaSongItemMap[point - QUEST_SONG_MINUET];
+        const OcarinaSongButtons& song = gOcarinaSongButtons[songIdx];
+        const int count = std::min<int>(song.numButtons, 8);
+        const SongState st = CurrentSongState(pauseCtx);
+        const float glyph = std::min(44.0f * u, (width - pad * 2.0f) / std::max(count, 1) - 6.0f * u);
+        const float step = glyph + 6.0f * u;
+        float x = (min.x + max.x - step * count + 6.0f * u) * 0.5f + glyph * 0.5f;
+        for (int i = 0; i < count; i++, x += step) {
+            const bool lit = st.lit < 0 || i < st.lit;
+            NoteGlyph(dl, ImVec2(x, y + glyph * 0.5f), glyph, song.buttonsIndex[i], L.alpha * (lit ? 1.0f : 0.3f));
+        }
+        y += glyph + 14.0f * u;
+        if (st.line != nullptr) {
+            float ss = 26.0f * u;
+            while (ss > 14.0f * u && TextWidth(ss, st.line) > width - pad * 2.0f) {
+                ss -= 1.0f * u;
+            }
+            Text(dl, ss, ImVec2((min.x + max.x - TextWidth(ss, st.line)) * 0.5f, y), st.color, L.alpha, st.line);
+        }
+    } else if (line[0] != '\0') {
+        const float ss = 26.0f * u;
+        Text(dl, ss, ImVec2((min.x + max.x - TextWidth(ss, line)) * 0.5f, y), lineColor, L.alpha, line);
+    }
+}
+
+void DrawQuestPage(ImDrawList* dl, const PauseLayout& L, const PauseContext* pauseCtx) {
+    const float u = L.u;
+    const float left = L.frame.x + L.m;
+    const float availW = (L.frame.w - 2.0f * L.m) * 0.62f;
+    const float availH = L.contentBottom - L.contentTop;
+    const float s = std::min(availW / kQuestWidth, availH / kQuestHeight);
+    const float top = L.contentTop;
+    auto toScreen = [&](float px, float py) {
+        return ImVec2(left + (px - kQuestLeft) * s, top + (kQuestTop - py) * s);
+    };
+    const bool cursorOnGrid = pauseCtx->cursorSpecialPos == 0;
+    const int cursorPoint = pauseCtx->cursorPoint[PAUSE_QUEST];
+
+    // Ring joining the six medallions (centres from the layout above).
+    dl->AddCircle(toScreen(58.0f, 10.0f), 32.0f * s, Theme::Color(Theme::kAccent, L.alpha * 0.35f), 64,
+                  std::max(1.0f, 2.0f * u));
+
+    for (int point = 0; point < kQuestPoints; point++) {
+        float w = 22.0f;
+        float h = 22.0f;
+        ImVec2 center = toScreen(kQuestX[point] + 12.0f, kQuestY[point] - 12.0f);
+        if (IsSongPoint(point)) {
+            w = 16.0f;
+            h = 20.0f;
+            center = toScreen(kQuestX[point] + 8.0f, kQuestY[point] - 12.0f);
+        } else if (point == kQuestHeartPoint) {
+            w = h = 44.0f;
+            center = toScreen(kQuestX[point] + 24.0f, kQuestY[point] - 24.0f);
+        }
+        const ImVec2 min(center.x - w * s * 0.5f, center.y - h * s * 0.5f);
+        const ImVec2 max(center.x + w * s * 0.5f, center.y + h * s * 0.5f);
+        const bool focused = cursorOnGrid && point == cursorPoint;
+        const bool owned = QuestOwned(point);
+        Tile(dl, min, max, u, L.alpha * (owned || focused ? 1.0f : 0.45f), focused, L.now, L.reducedMotion);
+        if (!owned) {
+            continue;
+        }
+        const float grow = focused ? 0.86f : 0.76f;
+        if (point == kQuestHeartPoint) {
+            const int pieces = static_cast<int>((gSaveContext.inventory.questItems & 0xF0000000) >> 28);
+            HeartPieces(dl, center, w * s * grow, pieces, L.alpha);
+        } else if (IsSongPoint(point)) {
+            SongIcon(dl, point, center, h * s * grow, L.alpha);
+        } else {
+            Icon(dl, QuestItemId(point), center, w * s * grow, false, L.alpha);
+        }
+    }
+
+    // Gold Skulltula count next to the token, as on the original page.
+    if (QuestOwned(QUEST_SKULL_TOKEN)) {
+        char text[8];
+        snprintf(text, sizeof(text), "%d", gSaveContext.inventory.gsTokens);
+        const float ts = std::max(18.0f * u, 10.0f * s);
+        const ImVec2 pos = toScreen(kQuestX[QUEST_SKULL_TOKEN] + 26.0f, kQuestY[QUEST_SKULL_TOKEN] - 12.0f);
+        Text(dl, ts, ImVec2(pos.x, pos.y - ts * 0.5f),
+             gSaveContext.inventory.gsTokens >= 100 ? Theme::kHealth : Theme::kTextPrimary, L.alpha, text);
+    }
+
+    const float detailLeft = left + kQuestWidth * s + 28.0f * u;
+    const ImVec2 dmin(detailLeft, L.contentTop);
+    const ImVec2 dmax(L.frame.Right() - L.m, L.contentTop + kQuestHeight * s);
+    if (dmax.x - dmin.x > 160.0f * u && dmax.y - dmin.y > 160.0f * u) {
+        DrawQuestDetail(dl, L, dmin, dmax, pauseCtx);
+    }
+}
+
+// --- Save prompt (pause state 7) ---------------------------------------------------------------------------------
+
+void DrawSavePrompt(ImDrawList* dl, const PauseLayout& L, const PauseContext* pauseCtx, float blend) {
+    const float u = L.u;
+    const float alpha = L.alpha * blend;
+    const float w = std::min(L.frame.w - 2.0f * L.m, 720.0f * u);
+    const float h = 300.0f * u;
+    const float cx = L.frame.x + L.frame.w * 0.5f;
+    const float cy = L.frame.y + L.frame.h * 0.5f;
+    const float lift = L.reducedMotion ? 0.0f : (1.0f - blend) * 30.0f * u;
+    const ImVec2 min(cx - w * 0.5f, cy - h * 0.5f + lift);
+    const ImVec2 max(cx + w * 0.5f, cy + h * 0.5f + lift);
+    dl->AddRectFilled(min, max, Theme::Color(Theme::kPanel, alpha * 0.95f), 18.0f * u);
+    dl->AddRect(min, max, Theme::Color(Theme::kAccent, alpha * 0.6f), 18.0f * u, 0, std::max(1.0f, 2.0f * u));
+
+    const bool saved = pauseCtx->unk_1EC == 4 || pauseCtx->unk_1EC == 5;
+    const char* title = Tr(saved ? Str::PauseSaved : Str::PauseSavePrompt);
+    float ts = 44.0f * u;
+    while (ts > 20.0f * u && TextWidth(ts, title) > w - 60.0f * u) {
+        ts -= 1.0f * u;
+    }
+    const float titleY = saved ? (min.y + max.y - ts) * 0.5f : min.y + 52.0f * u;
+    Text(dl, ts, ImVec2(cx - TextWidth(ts, title) * 0.5f, titleY), Theme::kTextPrimary, alpha, title);
+    if (saved) {
+        return;
+    }
+
+    // Yes / No, focus from promptChoice (0 = yes, 4 = no), as KaleidoScope_UpdatePrompt sets it.
+    const Str labels[2] = { Str::PauseSaveYes, Str::PauseSaveNo };
+    const float bw = std::min(220.0f * u, (w - 100.0f * u) * 0.5f);
+    const float bh = 70.0f * u;
+    const float by = max.y - 52.0f * u - bh;
+    for (int i = 0; i < 2; i++) {
+        const bool focused = (pauseCtx->promptChoice == 0) == (i == 0);
+        const float bx = cx + (i == 0 ? -bw - 20.0f * u : 20.0f * u);
+        const ImVec2 bmin(bx, by);
+        const ImVec2 bmax(bx + bw, by + bh);
+        dl->AddRectFilled(bmin, bmax, Theme::Color(focused ? Theme::kAccent : Theme::kBackground, alpha * 0.9f),
+                          bh * 0.5f);
+        if (!focused) {
+            dl->AddRect(bmin, bmax, Theme::Color(Theme::kTextSecondary, alpha * 0.4f), bh * 0.5f, 0,
+                        std::max(1.0f, 1.5f * u));
+        }
+        const char* label = Tr(labels[i]);
+        const float ls = 32.0f * u;
+        Text(dl, ls, ImVec2(bx + (bw - TextWidth(ls, label)) * 0.5f, by + (bh - ls) * 0.5f - 2.0f * u),
+             focused ? Theme::kBackground : Theme::kTextPrimary, alpha, label);
+    }
+}
+
 void RegisterModernPause() {
     sOn = IsModernMode() && CVarGetInteger(CVAR_MODERN_FRONTEND_PAUSE, 1) != 0;
     sReplaced = false;
 
     COND_HOOK(OnPlayDrawBegin, sOn, []() { sReplaced = false; });
+    COND_VB_SHOULD(VB_RENDER_ITEM_BUTTONS, sOn, {
+        if (gPlayState != nullptr && ModernHandles(&gPlayState->pauseCtx)) {
+            *should = false;
+        }
+    });
     COND_VB_SHOULD(VB_DRAW_KALEIDO_PAGES, sOn, {
         PauseContext* pauseCtx = va_arg(args, PauseContext*);
         if (ModernHandles(pauseCtx)) {
@@ -482,24 +867,83 @@ void Draw(ImDrawList* dl, const Rect& image) {
     L.now = ImGui::GetTime();
     L.reducedMotion = IsReducedMotion();
 
-    // Classic B/A/C cluster (B button left edge to C-Right right edge, C-Up top to C-Down bottom).
-    const Point topLeft = Layout::N64ToScreen(image, OTRGetDimensionFromRightEdge(R_ITEM_BTN_X(0)) - 6.0f, 0.0f);
-    const Point bottomRight =
-        Layout::N64ToScreen(image, OTRGetDimensionFromRightEdge(R_ITEM_BTN_X(3)) + R_ITEM_BTN_WIDTH(3) + 6.0f,
-                            static_cast<float>(R_ITEM_BTN_Y(2) + R_ITEM_BTN_WIDTH(2)) + 6.0f);
-    L.clusterMin = ImVec2(topLeft.x, image.y);
-    L.clusterMax = ImVec2(std::min(bottomRight.x, image.Right()), bottomRight.y);
     L.contentTop = L.frame.y + L.m + 54.0f * L.u + 30.0f * L.u;
     L.contentBottom = L.frame.Bottom() - L.m - 34.0f * L.u - 24.0f * L.u;
 
     DrawDim(dl, L);
-    DrawTabs(dl, L, pauseCtx->pageIndex, pauseCtx->cursorSpecialPos);
-    if (pauseCtx->pageIndex == PAUSE_ITEM) {
-        DrawItemsPage(dl, L, pauseCtx);
-    } else {
-        DrawEquipmentPage(dl, L, pauseCtx);
+
+    // Page shown and its motion: the original rotates the page cube while opening/closing (pauseCtx->alpha
+    // ramps) and over 16 frames when switching pages (unk_1EA 0..64, pageIndex changes at the end).
+    int32_t page = pauseCtx->pageIndex;
+    float contentAlpha = 1.0f;
+    float offsetX = 0.0f;
+    const float offsetY = L.reducedMotion ? 0.0f : (1.0f - L.alpha) * 40.0f * L.u;
+    if (pauseCtx->state == 6 && pauseCtx->unk_1E4 == 1) {
+        const float progress = std::clamp(pauseCtx->unk_1EA / 64.0f, 0.0f, 1.0f);
+        const float dir = (pauseCtx->mode % 2 == 0) ? 1.0f : -1.0f; // R: next page comes from the right
+        const float slide = L.reducedMotion ? 0.0f : 80.0f * L.u;
+        if (progress < 0.5f) {
+            contentAlpha = 1.0f - progress * 2.0f;
+            offsetX = -dir * (1.0f - contentAlpha) * slide;
+        } else {
+            page = SwitchDestination(pauseCtx);
+            contentAlpha = (progress - 0.5f) * 2.0f;
+            offsetX = dir * (1.0f - contentAlpha) * slide;
+        }
     }
-    DrawHintBar(dl, L, pauseCtx->pageIndex == PAUSE_ITEM);
+    // Save prompt (state 7): the cube turns to the prompt (unk_204 -314 -> -628) and back.
+    float promptBlend = 0.0f;
+    if (pauseCtx->state == 7) {
+        switch (pauseCtx->unk_1EC) {
+            case 0:
+            case 3:
+            case 6:
+                promptBlend = std::clamp((-314.0f - pauseCtx->unk_204) / 314.0f, 0.0f, 1.0f);
+                break;
+            default:
+                promptBlend = 1.0f;
+                break;
+        }
+    }
+
+    DrawTabs(dl, L, page, pauseCtx->cursorSpecialPos);
+    PauseLayout content = L;
+    content.frame.x += offsetX;
+    content.frame.y += offsetY;
+    content.contentTop += offsetY;
+    content.contentBottom += offsetY;
+    content.alpha = L.alpha * contentAlpha * (1.0f - promptBlend);
+    if (content.alpha > 0.01f) {
+        switch (page) {
+            case PAUSE_ITEM:
+                DrawItemsPage(dl, content, pauseCtx);
+                break;
+            case PAUSE_QUEST:
+                DrawQuestPage(dl, content, pauseCtx);
+                break;
+            default:
+                DrawEquipmentPage(dl, content, pauseCtx);
+                break;
+        }
+    }
+    if (promptBlend > 0.0f) {
+        DrawSavePrompt(dl, L, pauseCtx, promptBlend);
+        PauseLayout hints = L;
+        hints.alpha = L.alpha * promptBlend;
+        float x = L.frame.x + L.m;
+        const float y = L.frame.Bottom() - L.m - 34.0f * L.u;
+        if (pauseCtx->unk_1EC == 1) {
+            x += DrawHint(dl, ImVec2(x, y), L.u, "A", kAButtonColor, Tr(Str::PauseHintConfirm), hints.alpha) +
+                 30.0f * L.u;
+            DrawHint(dl, ImVec2(x, y), L.u, "B", kBButtonColor, Tr(Str::PauseHintClose), hints.alpha);
+        }
+    } else {
+        const int point = pauseCtx->cursorPoint[PAUSE_QUEST];
+        const bool songFocused = page == PAUSE_QUEST && pauseCtx->cursorSpecialPos == 0 && IsSongPoint(point) &&
+                                 QuestOwned(point);
+        DrawHintBar(dl, L, page, songFocused);
+    }
+    DrawStatus(dl, L);
 }
 
 } // namespace Modern::Pause

@@ -2,11 +2,16 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <libultraship/bridge/consolevariablebridge.h>
 
+#include "ModernFonts.h"
+
 extern "C" {
+#include "z64.h"
+#include "variables.h"
 // Declared for C only in OTRGlobals.h.
 uint32_t OTRGetGameRenderWidth();
 uint32_t OTRGetGameRenderHeight();
@@ -118,6 +123,42 @@ void DrawHeart(ImDrawList* dl, float x, float y, float size, unsigned int fillCo
     }
     dl->AddConcavePolyFilled(path.Data, path.Size, fillColor);
     dl->AddPolyline(path.Data, path.Size, outlineColor, ImDrawFlags_Closed, outlineThickness);
+}
+
+void DrawRupee(ImDrawList* dl, ImVec2 center, float height, unsigned int fillColor, unsigned int facetColor,
+               unsigned int outlineColor, float outlineThickness) {
+    const float hw = height * 0.32f;
+    const float hh = height * 0.5f;
+    const float shoulder = height * 0.22f;
+    const ImVec2 pts[6] = {
+        ImVec2(center.x, center.y - hh),             ImVec2(center.x + hw, center.y - hh + shoulder),
+        ImVec2(center.x + hw, center.y + hh - shoulder), ImVec2(center.x, center.y + hh),
+        ImVec2(center.x - hw, center.y + hh - shoulder), ImVec2(center.x - hw, center.y - hh + shoulder),
+    };
+    dl->AddConvexPolyFilled(pts, 6, fillColor);
+    const ImVec2 facet[4] = { ImVec2(center.x, center.y - hh * 0.55f), ImVec2(center.x + hw * 0.45f, center.y),
+                              ImVec2(center.x, center.y + hh * 0.55f), ImVec2(center.x - hw * 0.45f, center.y) };
+    dl->AddConvexPolyFilled(facet, 4, facetColor);
+    dl->AddPolyline(pts, 6, outlineColor, ImDrawFlags_Closed, outlineThickness);
+}
+
+void FormatHealth(char* buf, size_t len, float textSize) {
+    constexpr int32_t kHealthPerHeart = 16;
+    const int32_t health = std::max<int32_t>(gSaveContext.health, 0);
+    const int32_t whole = health / kHealthPerHeart;
+    const int32_t quarters = (health % kHealthPerHeart) / 4;
+    const int32_t capacity = gSaveContext.healthCapacity / kHealthPerHeart;
+    // Quarter glyphs (Latin-1) when the font has them, otherwise a decimal value.
+    static const unsigned int kQuarterCodepoints[] = { 0, 0xBC, 0xBD, 0xBE };
+    static const char* kQuarterUtf8[] = { "", "\xC2\xBC", "\xC2\xBD", "\xC2\xBE" };
+    if (quarters == 0) {
+        snprintf(buf, len, "%d/%d", whole, capacity);
+    } else if (FontForSize(textSize)->FindGlyphNoFallback(static_cast<ImWchar>(kQuarterCodepoints[quarters])) !=
+               nullptr) {
+        snprintf(buf, len, "%d%s/%d", whole, kQuarterUtf8[quarters], capacity);
+    } else {
+        snprintf(buf, len, "%d.%02d/%d", whole, quarters * 25, capacity);
+    }
 }
 
 } // namespace Modern::Overlay

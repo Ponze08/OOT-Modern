@@ -5450,6 +5450,13 @@ void Interface_Draw(PlayState* play) {
 
         Gfx_SetupDL_39Overlay(play->state.gfxCtx);
 
+        // #region SOH [OOT Modern] Clip the buttons (func_8008A994 below restores the overlay scissor)
+        bool hideItemButtons = !GameInteractor_Should(VB_RENDER_ITEM_BUTTONS, true);
+        if (hideItemButtons) {
+            gDPSetScissor(OVERLAY_DISP++, G_SC_NON_INTERLACE, 0, 0, 0, 0);
+        }
+        // #endregion
+
         if (fullUi) {
             Interface_DrawItemButtons(play);
         }
@@ -5765,7 +5772,7 @@ void Interface_Draw(PlayState* play) {
         func_8008A994(interfaceCtx);
         svar3 = 16;
 
-        if ((pauseCtx->state == 6) && (pauseCtx->unk_1E4 == 3)) {
+        if ((pauseCtx->state == 6) && (pauseCtx->unk_1E4 == 3) && !hideItemButtons) {
             // Inventory Equip Effects
             gSPSegment(OVERLAY_DISP++, 0x08, pauseCtx->iconItemSegment);
             Gfx_SetupDL_42Overlay(play->state.gfxCtx);

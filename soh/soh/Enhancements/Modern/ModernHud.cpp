@@ -177,24 +177,6 @@ HeartsLayout ComputeHeartsLayout(const DrawCtx& ctx) {
     return layout;
 }
 
-void FormatHealthValue(const DrawCtx& ctx, char* buf, size_t len) {
-    const int32_t health = std::max<int32_t>(gSaveContext.health, 0);
-    const int32_t whole = health / kHealthPerHeart;
-    const int32_t quarters = (health % kHealthPerHeart) / 4;
-    const int32_t capacity = gSaveContext.healthCapacity / kHealthPerHeart;
-    // Quarter glyphs (Latin-1) when the HUD font has them, otherwise a decimal value.
-    static const unsigned int kQuarterCodepoints[] = { 0, 0xBC, 0xBD, 0xBE };
-    static const char* kQuarterUtf8[] = { "", "\xC2\xBC", "\xC2\xBD", "\xC2\xBE" };
-    if (quarters == 0) {
-        snprintf(buf, len, "%d/%d", whole, capacity);
-    } else if (FontForSize(Theme::kSmallTextSize * ctx.u)
-                   ->FindGlyphNoFallback(static_cast<ImWchar>(kQuarterCodepoints[quarters])) != nullptr) {
-        snprintf(buf, len, "%d%s/%d", whole, kQuarterUtf8[quarters], capacity);
-    } else {
-        snprintf(buf, len, "%d.%02d/%d", whole, quarters * 25, capacity);
-    }
-}
-
 void DrawHearts(const DrawCtx& ctx, const HeartsLayout& layout) {
     if (layout.total <= 0) {
         return;
@@ -230,7 +212,7 @@ void DrawHearts(const DrawCtx& ctx, const HeartsLayout& layout) {
     float valueWidth = 0.0f;
     const float valueSize = Theme::kSmallTextSize * ctx.u;
     if (ctx.showValues) {
-        FormatHealthValue(ctx, valueText, sizeof(valueText));
+        Overlay::FormatHealth(valueText, sizeof(valueText), valueSize);
         valueWidth = TextWidth(ctx, valueSize, valueText) + Theme::kSpaceSm * ctx.u;
     }
     const ImVec2 panelMin(layout.origin.x - pad, layout.origin.y - pad);
@@ -395,20 +377,9 @@ void DrawMagic(const DrawCtx& ctx, const HeartsLayout& hearts) {
 // --- Rupees and keys --------------------------------------------------------------------------------------------
 
 void DrawRupeeIcon(const DrawCtx& ctx, ImVec2 center, float height, Theme::Rgb color, float alpha) {
-    const float hw = height * 0.32f;
-    const float hh = height * 0.5f;
-    const float shoulder = height * 0.22f;
-    const ImVec2 pts[6] = {
-        ImVec2(center.x, center.y - hh),             ImVec2(center.x + hw, center.y - hh + shoulder),
-        ImVec2(center.x + hw, center.y + hh - shoulder), ImVec2(center.x, center.y + hh),
-        ImVec2(center.x - hw, center.y + hh - shoulder), ImVec2(center.x - hw, center.y - hh + shoulder),
-    };
-    ctx.dl->AddConvexPolyFilled(pts, 6, Theme::Color(color, alpha));
-    // Facet highlight
-    const ImVec2 facet[4] = { ImVec2(center.x, center.y - hh * 0.55f), ImVec2(center.x + hw * 0.45f, center.y),
-                              ImVec2(center.x, center.y + hh * 0.55f), ImVec2(center.x - hw * 0.45f, center.y) };
-    ctx.dl->AddConvexPolyFilled(facet, 4, Theme::Color(Theme::kTextPrimary, alpha * 0.35f));
-    ctx.dl->AddPolyline(pts, 6, Theme::Color(Theme::kOutline, alpha), ImDrawFlags_Closed, std::max(1.0f, 1.6f * ctx.u));
+    Overlay::DrawRupee(ctx.dl, center, height, Theme::Color(color, alpha),
+                       Theme::Color(Theme::kTextPrimary, alpha * 0.35f), Theme::Color(Theme::kOutline, alpha),
+                       std::max(1.0f, 1.6f * ctx.u));
 }
 
 void DrawKeyIcon(const DrawCtx& ctx, ImVec2 center, float height, Theme::Rgb color, float alpha) {
