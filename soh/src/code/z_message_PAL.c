@@ -3079,6 +3079,13 @@ void Message_DrawTextBox(PlayState* play, Gfx** p) {
     MessageContext* msgCtx = &play->msgCtx;
     Gfx* gfx = *p;
 
+    // #region SOH [OOT Modern]
+    if (!GameInteractor_Should(VB_RENDER_MESSAGE_BOX, true, msgCtx, &gfx)) {
+        *p = gfx;
+        return;
+    }
+    // #endregion
+
     gSPInvalidateTexCache(gfx++, msgCtx->textboxSegment);
     gDPPipeSync(gfx++);
     gDPSetPrimColor(gfx++, 0, 0, msgCtx->textboxColorRed, msgCtx->textboxColorGreen, msgCtx->textboxColorBlue,

@@ -124,10 +124,19 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
       "Schede dei salvataggi con nome, cuori, medaglioni e statistiche per la selezione partita e la conferma.\n"
       "Salvataggio, caricamento, copia, cancellazione, nome e opzioni mantengono logica e schermate originali." },
     { "Modern Pause Menu", "Menu di pausa moderno" },
-    { "New Items and Equipment pages with the original icons. Cursor, equipping and C-button assignment\n"
-      "use the original logic and controls. Map and Quest Status pages stay original for now.",
-      "Nuove pagine Oggetti ed Equipaggiamento con le icone originali. Cursore, equipaggiamento e\n"
-      "assegnazione ai pulsanti C usano logica e comandi originali. Mappa e Stato missione restano originali." },
+    { "New Items, Map, Quest Status and Equipment pages, transitions and save prompt, with the original\n"
+      "icons and maps. Cursor, equipping, C-button assignment and saving use the original logic and controls.",
+      "Nuove pagine Oggetti, Mappa, Missione ed Equipaggiamento, transizioni e richiesta di salvataggio, con\n"
+      "icone e mappe originali. Cursore, equipaggiamento, pulsanti C e salvataggio usano logica e comandi\n"
+      "originali." },
+    { "Modern Dialogue Boxes", "Riquadri dei dialoghi moderni" },
+    { "Rounded, more readable boxes for dialogue, signs and messages. The text, its timing and the choices\n"
+      "stay original. The ocarina staff stays original.",
+      "Riquadri arrotondati e pi\xC3\xB9 leggibili per dialoghi, cartelli e messaggi. Testo, tempi e scelte\n"
+      "restano originali. Il pentagramma dell'ocarina resta originale." },
+    { "Modern Place Names", "Nomi dei luoghi moderni" },
+    { "Adds a modern frame to the original place name shown when entering an area.",
+      "Aggiunge una cornice moderna al nome originale del luogo mostrato quando entri in un'area." },
     // HUD
     { "MAX", "MAX" },
     // Title screen

@@ -8,6 +8,7 @@
 #include "ModernFileSelect.h"
 #include "ModernFonts.h"
 #include "ModernPause.h"
+#include "ModernPlaceName.h"
 #include "ModernLayout.h"
 #include "ModernOverlay.h"
 #include "ModernSettings.h"
@@ -186,6 +187,14 @@ void FrontendWindow::Draw() {
             Overlay::End();
         }
         return;
+    }
+    if (PlaceName::IsVisible()) {
+        Rect image;
+        if (Overlay::ComputeGameImage(&image)) {
+            ImDrawList* dl = Overlay::Begin("OOT Modern Place Name", image);
+            PlaceName::Draw(dl, image);
+            Overlay::End();
+        }
     }
     if (!sFrontendOn || gPlayState == nullptr || gSaveContext.gameMode != GAMEMODE_TITLE_SCREEN) {
         return;

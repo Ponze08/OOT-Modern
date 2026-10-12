@@ -25,6 +25,8 @@
 #define CVAR_MODERN_FRONTEND_TITLE CVAR_MODERN("Frontend.Title")
 #define CVAR_MODERN_FRONTEND_FILESELECT CVAR_MODERN("Frontend.FileSelect")
 #define CVAR_MODERN_FRONTEND_PAUSE CVAR_MODERN("Frontend.Pause")
+#define CVAR_MODERN_FRONTEND_DIALOGUE CVAR_MODERN("Frontend.Dialogue")
+#define CVAR_MODERN_FRONTEND_PLACE_NAMES CVAR_MODERN("Frontend.PlaceNames")
 
 namespace Modern {
 
@@ -45,12 +47,13 @@ constexpr float kUiScaleDefault = 1.0f;
 constexpr float kPanelOpacityDefault = 0.6f;
 
 // Every CVar owned by OOT Modern, used by "restore defaults" and ShipInit update paths.
-constexpr std::array<const char*, 14> kAllCVars = {
+constexpr std::array<const char*, 16> kAllCVars = {
     CVAR_MODERN_MODE,          CVAR_MODERN_UI_SCALE,          CVAR_MODERN_REDUCED_MOTION,
     CVAR_MODERN_LANGUAGE,      CVAR_MODERN_HUD_HEARTS,        CVAR_MODERN_HUD_MAGIC,
     CVAR_MODERN_HUD_COUNTERS,  CVAR_MODERN_HUD_ACTION_PROMPTS, CVAR_MODERN_HUD_SHOW_VALUES,
     CVAR_MODERN_HUD_PANEL_OPACITY, CVAR_MODERN_HUD_ULTRAWIDE_FULL, CVAR_MODERN_FRONTEND_TITLE,
-    CVAR_MODERN_FRONTEND_FILESELECT, CVAR_MODERN_FRONTEND_PAUSE,
+    CVAR_MODERN_FRONTEND_FILESELECT, CVAR_MODERN_FRONTEND_PAUSE, CVAR_MODERN_FRONTEND_DIALOGUE,
+    CVAR_MODERN_FRONTEND_PLACE_NAMES,
 };
 
 UiMode GetUiMode();

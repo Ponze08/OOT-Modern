@@ -161,6 +161,16 @@ void SohMenu::AddMenuModern() {
         .RaceDisable(false)
         .PreFunc(LocalizedModernOnly(Str::FrontendPause, Str::FrontendPauseTooltip))
         .Options(CheckboxOptions().DefaultValue(true));
+    AddWidget(path, "Modern Dialogue Boxes", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_FRONTEND_DIALOGUE)
+        .RaceDisable(false)
+        .PreFunc(LocalizedModernOnly(Str::FrontendDialogue, Str::FrontendDialogueTooltip))
+        .Options(CheckboxOptions().DefaultValue(true));
+    AddWidget(path, "Modern Place Names", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_FRONTEND_PLACE_NAMES)
+        .RaceDisable(false)
+        .PreFunc(LocalizedModernOnly(Str::FrontendPlaceNames, Str::FrontendPlaceNamesTooltip))
+        .Options(CheckboxOptions().DefaultValue(true));
 
     // Modern HUD
     AddWidget(path, "OOT Modern HUD", WIDGET_SEPARATOR_TEXT).PreFunc(LocalizedHeader(Str::SectionHud));

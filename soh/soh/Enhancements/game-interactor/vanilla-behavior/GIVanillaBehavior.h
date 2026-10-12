@@ -2766,6 +2766,17 @@ typedef enum {
     // ```c
     // true
     // ```
+    // Background of a message box (Message_DrawTextBox). A handler that returns false may append its own
+    // background to the display list through the `Gfx**`; the text is drawn on top afterwards.
+    // #### `args`
+    // - `*MessageContext`
+    // - `**Gfx`
+    VB_RENDER_MESSAGE_BOX,
+
+    // #### `result`
+    // ```c
+    // true
+    // ```
     // Only evaluated when the title screen would draw "PRESS START" (copyright fully faded in).
     // #### `args`
     // - `*EnMag`

@@ -65,6 +65,10 @@ enum class Str : uint16_t {
     FrontendFileSelectTooltip,
     FrontendPause,
     FrontendPauseTooltip,
+    FrontendDialogue,
+    FrontendDialogueTooltip,
+    FrontendPlaceNames,
+    FrontendPlaceNamesTooltip,
     // HUD
     HudMax,
     // Title screen
