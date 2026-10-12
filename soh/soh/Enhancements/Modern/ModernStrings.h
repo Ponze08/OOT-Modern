@@ -126,6 +126,9 @@ enum class Str : uint16_t {
     PauseSaveNo,
     PauseSaved,
     PauseHintConfirm,
+    PauseMapCurrentPosition,
+    PauseMapAllSkulltulas,
+    PauseMapKeys,
     COUNT
 };
 

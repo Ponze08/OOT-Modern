@@ -1,4 +1,5 @@
 #include "ModernPause.h"
+#include "ModernPausePrivate.h"
 
 #include <algorithm>
 #include <cmath>
@@ -32,48 +33,7 @@ extern PlayState* gPlayState;
 
 namespace Modern::Pause {
 
-namespace {
-
-using Layout::Rect;
-
-bool sOn = false;
-bool sReplaced = false; // KaleidoScope_Draw asked and the original pages were clipped this frame
-
-constexpr Theme::Rgb kCButtonColor = { 255, 200, 0 };
-constexpr Theme::Rgb kAButtonColor = { 90, 90, 255 };
-constexpr Theme::Rgb kBButtonColor = { 0, 160, 70 };
-
-// Same tables as z_kaleido_equipment.c (static there).
-const uint8_t kChildUpgrades[4] = { UPG_BULLET_BAG, UPG_BOMB_BAG, UPG_STRENGTH, UPG_SCALE };
-const uint8_t kAdultUpgrades[4] = { UPG_QUIVER, UPG_BOMB_BAG, UPG_STRENGTH, UPG_SCALE };
-const uint8_t kChildUpgradeItemBases[4] = { ITEM_BULLET_BAG_30, ITEM_BOMB_BAG_20, ITEM_BRACELET, ITEM_SCALE_SILVER };
-const uint8_t kAdultUpgradeItemBases[4] = { ITEM_QUIVER_30, ITEM_BOMB_BAG_20, ITEM_BRACELET, ITEM_SCALE_SILVER };
-
-bool PageSupported(int32_t page) {
-    return page == PAUSE_ITEM || page == PAUSE_EQUIP || page == PAUSE_QUEST;
-}
-
-// Page reached at the end of a page rotation (D_8082ABEC in z_kaleido_scope_PAL.c): even modes go right (R).
-int32_t SwitchDestination(const PauseContext* pauseCtx) {
-    return (pauseCtx->mode % 2 == 0) ? (pauseCtx->pageIndex + 1) % 4 : (pauseCtx->pageIndex + 3) % 4;
-}
-
-bool ModernHandles(const PauseContext* pauseCtx) {
-    if (pauseCtx->debugState != 0 || !PageSupported(pauseCtx->pageIndex)) {
-        return false;
-    }
-    switch (pauseCtx->state) {
-        case 4:    // opening
-        case 5:    // opening, fade completes
-        case 7:    // save prompt
-        case 0x12: // closing
-            return true;
-        case 6:
-            return pauseCtx->unk_1E4 != 1 || PageSupported(SwitchDestination(pauseCtx));
-        default:
-            return false;
-    }
-}
+namespace detail {
 
 std::shared_ptr<Fast::Fast3dGui> Gui() {
     return std::dynamic_pointer_cast<Fast::Fast3dGui>(Ship::Context::GetRawInstance()->GetWindow()->GetGui());
@@ -128,6 +88,54 @@ void Glyph(ImDrawList* dl, ImVec2 center, float diameter, const char* label, The
                 Theme::Color(color.r + color.g > 400 ? Theme::kBackground : Theme::kTextPrimary, alpha), label);
 }
 
+void Panel(ImDrawList* dl, const PauseLayout& L, ImVec2 min, ImVec2 max) {
+    dl->AddRectFilled(min, max, Theme::Color(Theme::kPanel, L.alpha * 0.85f), 14.0f * L.u);
+    dl->AddRect(min, max, Theme::Color(Theme::kTextSecondary, L.alpha * 0.22f), 14.0f * L.u, 0, std::max(1.0f, L.u));
+}
+
+} // namespace detail
+
+using namespace detail;
+
+namespace {
+
+using Layout::Rect;
+
+bool sOn = false;
+bool sReplaced = false; // KaleidoScope_Draw asked and the original pages were clipped this frame
+
+// Same tables as z_kaleido_equipment.c (static there).
+const uint8_t kChildUpgrades[4] = { UPG_BULLET_BAG, UPG_BOMB_BAG, UPG_STRENGTH, UPG_SCALE };
+const uint8_t kAdultUpgrades[4] = { UPG_QUIVER, UPG_BOMB_BAG, UPG_STRENGTH, UPG_SCALE };
+const uint8_t kChildUpgradeItemBases[4] = { ITEM_BULLET_BAG_30, ITEM_BOMB_BAG_20, ITEM_BRACELET, ITEM_SCALE_SILVER };
+const uint8_t kAdultUpgradeItemBases[4] = { ITEM_QUIVER_30, ITEM_BOMB_BAG_20, ITEM_BRACELET, ITEM_SCALE_SILVER };
+
+bool PageSupported(int32_t page) {
+    return page == PAUSE_ITEM || page == PAUSE_MAP || page == PAUSE_EQUIP || page == PAUSE_QUEST;
+}
+
+// Page reached at the end of a page rotation (D_8082ABEC in z_kaleido_scope_PAL.c): even modes go right (R).
+int32_t SwitchDestination(const PauseContext* pauseCtx) {
+    return (pauseCtx->mode % 2 == 0) ? (pauseCtx->pageIndex + 1) % 4 : (pauseCtx->pageIndex + 3) % 4;
+}
+
+bool ModernHandles(const PauseContext* pauseCtx) {
+    if (pauseCtx->debugState != 0 || !PageSupported(pauseCtx->pageIndex)) {
+        return false;
+    }
+    switch (pauseCtx->state) {
+        case 4:    // opening
+        case 5:    // opening, fade completes
+        case 7:    // save prompt
+        case 0x12: // closing
+            return true;
+        case 6:
+            return pauseCtx->unk_1E4 != 1 || PageSupported(SwitchDestination(pauseCtx));
+        default:
+            return false;
+    }
+}
+
 // Small C-button badge with an arrow (0 = left, 1 = down, 2 = right, 3 = up), like the classic C buttons.
 void CBadge(ImDrawList* dl, ImVec2 center, float diameter, int direction, float alpha) {
     dl->AddCircleFilled(center, diameter * 0.5f, Theme::Color(kCButtonColor, alpha), 24);
@@ -176,18 +184,6 @@ bool AmmoAtMax(int32_t item, int32_t ammo) {
 }
 
 // --- Layout shared by both pages ---------------------------------------------------------------------------------
-
-struct PauseLayout {
-    Rect image;
-    Rect frame;
-    float u = 1.0f;
-    float m = 0.0f;
-    float alpha = 1.0f;
-    double now = 0.0;
-    bool reducedMotion = false;
-    float contentTop = 0.0f;
-    float contentBottom = 0.0f;
-};
 
 void DrawDim(ImDrawList* dl, const PauseLayout& L) {
     // The classic B/A/C buttons are clipped too (VB_RENDER_ITEM_BUTTONS): C assignments show as badges.
@@ -298,8 +294,7 @@ void DrawStatus(ImDrawList* dl, const PauseLayout& L) {
 void DrawDetail(ImDrawList* dl, const PauseLayout& L, ImVec2 min, ImVec2 max, int32_t itemId, const char* stateLine,
                 Theme::Rgb stateColor) {
     const float u = L.u;
-    dl->AddRectFilled(min, max, Theme::Color(Theme::kPanel, L.alpha * 0.85f), 14.0f * u);
-    dl->AddRect(min, max, Theme::Color(Theme::kTextSecondary, L.alpha * 0.22f), 14.0f * u, 0, std::max(1.0f, u));
+    Panel(dl, L, min, max);
     if (itemId == PAUSE_ITEM_NONE || itemId < 0 || itemId >= ITEM_NONE_FE) {
         return;
     }
@@ -644,8 +639,7 @@ SongState CurrentSongState(const PauseContext* pauseCtx) {
 
 void DrawQuestDetail(ImDrawList* dl, const PauseLayout& L, ImVec2 min, ImVec2 max, const PauseContext* pauseCtx) {
     const float u = L.u;
-    dl->AddRectFilled(min, max, Theme::Color(Theme::kPanel, L.alpha * 0.85f), 14.0f * u);
-    dl->AddRect(min, max, Theme::Color(Theme::kTextSecondary, L.alpha * 0.22f), 14.0f * u, 0, std::max(1.0f, u));
+    Panel(dl, L, min, max);
     const int point = pauseCtx->cursorPoint[PAUSE_QUEST];
     if (pauseCtx->cursorSpecialPos != 0 || point < 0 || point >= kQuestPoints || !QuestOwned(point)) {
         return;
@@ -917,6 +911,9 @@ void Draw(ImDrawList* dl, const Rect& image) {
         switch (page) {
             case PAUSE_ITEM:
                 DrawItemsPage(dl, content, pauseCtx);
+                break;
+            case PAUSE_MAP:
+                DrawMapPage(dl, content, pauseCtx);
                 break;
             case PAUSE_QUEST:
                 DrawQuestPage(dl, content, pauseCtx);
