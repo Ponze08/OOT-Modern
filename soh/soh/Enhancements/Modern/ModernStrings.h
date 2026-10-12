@@ -133,6 +133,8 @@ enum class Str : uint16_t {
     PauseMapCurrentPosition,
     PauseMapAllSkulltulas,
     PauseMapKeys,
+    GameOverTitle,
+    GameOverContinue,
     COUNT
 };
 

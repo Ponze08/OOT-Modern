@@ -119,6 +119,11 @@ int32_t SwitchDestination(const PauseContext* pauseCtx) {
     return (pauseCtx->mode % 2 == 0) ? (pauseCtx->pageIndex + 1) % 4 : (pauseCtx->pageIndex + 3) % 4;
 }
 
+// Game over (KaleidoScope_Update 0xB..0x11): "GAME OVER", save prompt, saved, continue prompt, fade out.
+bool IsGameOverState(int16_t state) {
+    return state >= 0xB && state <= 0x11;
+}
+
 bool ModernHandles(const PauseContext* pauseCtx) {
     if (pauseCtx->debugState != 0 || !PageSupported(pauseCtx->pageIndex)) {
         return false;
@@ -132,7 +137,7 @@ bool ModernHandles(const PauseContext* pauseCtx) {
         case 6:
             return pauseCtx->unk_1E4 != 1 || PageSupported(SwitchDestination(pauseCtx));
         default:
-            return false;
+            return IsGameOverState(pauseCtx->state);
     }
 }
 
@@ -770,40 +775,39 @@ void DrawQuestPage(ImDrawList* dl, const PauseLayout& L, const PauseContext* pau
     }
 }
 
-// --- Save prompt (pause state 7) ---------------------------------------------------------------------------------
+// --- Prompt card (pause save prompt, game over) ------------------------------------------------------------------
 
-void DrawSavePrompt(ImDrawList* dl, const PauseLayout& L, const PauseContext* pauseCtx, float blend) {
+// `choices`: Yes/No with the focus from promptChoice (0 = yes, 4 = no), as KaleidoScope_UpdatePrompt sets it.
+void DrawPromptCard(ImDrawList* dl, const PauseLayout& L, const char* title, bool choices, int16_t promptChoice,
+                    float blend, float centerY) {
     const float u = L.u;
     const float alpha = L.alpha * blend;
     const float w = std::min(L.frame.w - 2.0f * L.m, 720.0f * u);
     const float h = 300.0f * u;
     const float cx = L.frame.x + L.frame.w * 0.5f;
-    const float cy = L.frame.y + L.frame.h * 0.5f;
+    const float cy = centerY;
     const float lift = L.reducedMotion ? 0.0f : (1.0f - blend) * 30.0f * u;
     const ImVec2 min(cx - w * 0.5f, cy - h * 0.5f + lift);
     const ImVec2 max(cx + w * 0.5f, cy + h * 0.5f + lift);
     dl->AddRectFilled(min, max, Theme::Color(Theme::kPanel, alpha * 0.95f), 18.0f * u);
     dl->AddRect(min, max, Theme::Color(Theme::kAccent, alpha * 0.6f), 18.0f * u, 0, std::max(1.0f, 2.0f * u));
 
-    const bool saved = pauseCtx->unk_1EC == 4 || pauseCtx->unk_1EC == 5;
-    const char* title = Tr(saved ? Str::PauseSaved : Str::PauseSavePrompt);
     float ts = 44.0f * u;
     while (ts > 20.0f * u && TextWidth(ts, title) > w - 60.0f * u) {
         ts -= 1.0f * u;
     }
-    const float titleY = saved ? (min.y + max.y - ts) * 0.5f : min.y + 52.0f * u;
+    const float titleY = choices ? min.y + 52.0f * u : (min.y + max.y - ts) * 0.5f;
     Text(dl, ts, ImVec2(cx - TextWidth(ts, title) * 0.5f, titleY), Theme::kTextPrimary, alpha, title);
-    if (saved) {
+    if (!choices) {
         return;
     }
 
-    // Yes / No, focus from promptChoice (0 = yes, 4 = no), as KaleidoScope_UpdatePrompt sets it.
     const Str labels[2] = { Str::PauseSaveYes, Str::PauseSaveNo };
     const float bw = std::min(220.0f * u, (w - 100.0f * u) * 0.5f);
     const float bh = 70.0f * u;
     const float by = max.y - 52.0f * u - bh;
     for (int i = 0; i < 2; i++) {
-        const bool focused = (pauseCtx->promptChoice == 0) == (i == 0);
+        const bool focused = (promptChoice == 0) == (i == 0);
         const float bx = cx + (i == 0 ? -bw - 20.0f * u : 20.0f * u);
         const ImVec2 bmin(bx, by);
         const ImVec2 bmax(bx + bw, by + bh);
@@ -817,6 +821,94 @@ void DrawSavePrompt(ImDrawList* dl, const PauseLayout& L, const PauseContext* pa
         const float ls = 32.0f * u;
         Text(dl, ls, ImVec2(bx + (bw - TextWidth(ls, label)) * 0.5f, by + (bh - ls) * 0.5f - 2.0f * u),
              focused ? Theme::kBackground : Theme::kTextPrimary, alpha, label);
+    }
+}
+
+// --- Game over ----------------------------------------------------------------------------------------------------
+
+double sGameOverStart = -1.0;
+double sGameOverLastSeen = -1.0;
+
+// Text with extra letter spacing, centred on `cx`.
+void SpacedText(ImDrawList* dl, float size, float spacing, float cx, float y, Theme::Rgb color, float alpha,
+                const char* text) {
+    float width = 0.0f;
+    char letter[2] = { 0, 0 };
+    for (const char* c = text; *c != '\0'; c++) {
+        letter[0] = *c;
+        width += TextWidth(size, letter) + (c[1] != '\0' ? spacing : 0.0f);
+    }
+    float x = cx - width * 0.5f;
+    for (const char* c = text; *c != '\0'; c++) {
+        letter[0] = *c;
+        Text(dl, size, ImVec2(x, y), color, alpha, letter);
+        x += TextWidth(size, letter) + spacing;
+    }
+}
+
+void DrawGameOver(ImDrawList* dl, const PauseLayout& L, const PauseContext* pauseCtx) {
+    if (sGameOverLastSeen < 0.0 || L.now - sGameOverLastSeen > 0.5) {
+        sGameOverStart = L.now;
+    }
+    sGameOverLastSeen = L.now;
+    const float u = L.u;
+    const Rect& im = L.image;
+    const int16_t state = pauseCtx->state;
+    // The game fades to black itself at the end (interfaceCtx->unk_244); this overlay sits above it, so it fades too.
+    const float fadeOut = state == 0x11 ? 1.0f - std::clamp(gPlayState->interfaceCtx.unk_244 / 255.0f, 0.0f, 1.0f)
+                                        : 1.0f;
+    const float elapsed = static_cast<float>(L.now - sGameOverStart);
+    const float appear = L.reducedMotion ? 1.0f : std::clamp(elapsed / 1.2f, 0.0f, 1.0f);
+    const float alpha = appear * fadeOut;
+
+    // Darkened scene with a red tint at the top and bottom.
+    dl->AddRectFilled(ImVec2(im.x, im.y), ImVec2(im.Right(), im.Bottom()), Theme::Color(Theme::kOutline, alpha * 0.5f));
+    const Theme::Rgb red = { 90, 8, 12 };
+    const float band = im.h * 0.45f;
+    dl->AddRectFilledMultiColor(ImVec2(im.x, im.y), ImVec2(im.Right(), im.y + band), Theme::Color(red, alpha * 0.7f),
+                                Theme::Color(red, alpha * 0.7f), Theme::Color(red, 0.0f), Theme::Color(red, 0.0f));
+    dl->AddRectFilledMultiColor(ImVec2(im.x, im.Bottom() - band), ImVec2(im.Right(), im.Bottom()),
+                                Theme::Color(red, 0.0f), Theme::Color(red, 0.0f), Theme::Color(red, alpha * 0.7f),
+                                Theme::Color(red, alpha * 0.7f));
+
+    // Prompts arrive while the original would rotate to the save page (state 0xD ramps pauseCtx->alpha).
+    const float prompts = state >= 0xE ? 1.0f : state == 0xD ? std::clamp(pauseCtx->alpha / 255.0f, 0.0f, 1.0f) : 0.0f;
+    const float cx = im.x + im.w * 0.5f;
+    const float titleSize = std::min(150.0f * u, im.w * 0.11f);
+    const float settle = L.reducedMotion ? 0.0f : (1.0f - appear) * 20.0f * u;
+    const float titleCenter = im.y + im.h * (0.46f - 0.18f * prompts) - settle;
+    const char* title = Tr(Str::GameOverTitle);
+    SpacedText(dl, titleSize, titleSize * 0.18f, cx, titleCenter - titleSize * 0.5f, Theme::kHealth, alpha, title);
+    const float lineW = titleSize * 2.6f * appear;
+    dl->AddRectFilledMultiColor(ImVec2(cx - lineW, titleCenter + titleSize * 0.62f),
+                                ImVec2(cx, titleCenter + titleSize * 0.62f + std::max(1.5f, 2.0f * u)),
+                                Theme::Color(Theme::kHealth, 0.0f), Theme::Color(Theme::kHealth, alpha * 0.8f),
+                                Theme::Color(Theme::kHealth, alpha * 0.8f), Theme::Color(Theme::kHealth, 0.0f));
+    dl->AddRectFilledMultiColor(ImVec2(cx, titleCenter + titleSize * 0.62f),
+                                ImVec2(cx + lineW, titleCenter + titleSize * 0.62f + std::max(1.5f, 2.0f * u)),
+                                Theme::Color(Theme::kHealth, alpha * 0.8f), Theme::Color(Theme::kHealth, 0.0f),
+                                Theme::Color(Theme::kHealth, 0.0f), Theme::Color(Theme::kHealth, alpha * 0.8f));
+
+    if (prompts <= 0.0f) {
+        return;
+    }
+    const char* question = Tr(Str::PauseSavePrompt);
+    bool choices = true;
+    if (state == 0xF) {
+        question = Tr(Str::PauseSaved);
+        choices = false;
+    } else if (state >= 0x10) {
+        question = Tr(Str::GameOverContinue);
+    }
+    PauseLayout card = L;
+    card.alpha = fadeOut;
+    DrawPromptCard(dl, card, question, choices, pauseCtx->promptChoice, prompts, im.y + im.h * 0.64f);
+    if (choices) {
+        const float glyph = 34.0f * u;
+        const char* hint = Tr(Str::PauseHintConfirm);
+        const float hintW = glyph + 8.0f * u + TextWidth(26.0f * u, hint);
+        DrawHint(dl, ImVec2(cx - hintW * 0.5f, L.frame.Bottom() - L.m - glyph), u, "A", kAButtonColor, hint,
+                 prompts * fadeOut);
     }
 }
 
@@ -864,6 +956,10 @@ void Draw(ImDrawList* dl, const Rect& image) {
     L.contentTop = L.frame.y + L.m + 54.0f * L.u + 30.0f * L.u;
     L.contentBottom = L.frame.Bottom() - L.m - 34.0f * L.u - 24.0f * L.u;
 
+    if (IsGameOverState(pauseCtx->state)) {
+        DrawGameOver(dl, L, pauseCtx);
+        return;
+    }
     DrawDim(dl, L);
 
     // Page shown and its motion: the original rotates the page cube while opening/closing (pauseCtx->alpha
@@ -924,7 +1020,9 @@ void Draw(ImDrawList* dl, const Rect& image) {
         }
     }
     if (promptBlend > 0.0f) {
-        DrawSavePrompt(dl, L, pauseCtx, promptBlend);
+        const bool saved = pauseCtx->unk_1EC == 4 || pauseCtx->unk_1EC == 5;
+        DrawPromptCard(dl, L, Tr(saved ? Str::PauseSaved : Str::PauseSavePrompt), !saved, pauseCtx->promptChoice,
+                       promptBlend, L.frame.y + L.frame.h * 0.5f);
         PauseLayout hints = L;
         hints.alpha = L.alpha * promptBlend;
         float x = L.frame.x + L.m;

@@ -726,7 +726,7 @@ typedef enum {
     // true
     // ```
     // When false, KaleidoScope_Draw clips the visual output of the pause pages (their update logic, such as
-    // cursor movement and equipping, still runs) and skips the draw-only info panel.
+    // cursor movement and equipping, still runs) and skips the draw-only info panel and "GAME OVER" text.
     // #### `args`
     // - `*PauseContext`
     VB_DRAW_KALEIDO_PAGES,

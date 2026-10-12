@@ -3528,9 +3528,9 @@ void KaleidoScope_Draw(PlayState* play) {
     // gSPSegment(POLY_OPA_DISP++, 0x0C, pauseCtx->iconItemAltSegment);
     // gSPSegment(POLY_OPA_DISP++, 0x0D, pauseCtx->iconItemLangSegment);
 
-    if (pauseCtx->debugState == 0) {
-        bool hidePages = !GameInteractor_Should(VB_DRAW_KALEIDO_PAGES, true, pauseCtx);
+    bool hidePages = (pauseCtx->debugState == 0) && !GameInteractor_Should(VB_DRAW_KALEIDO_PAGES, true, pauseCtx);
 
+    if (pauseCtx->debugState == 0) {
         KaleidoScope_SetView(pauseCtx, pauseCtx->eye.x, pauseCtx->eye.y, pauseCtx->eye.z);
         // Applying the view resets the scissor, so the hidden one goes after it.
         if (hidePages) {
@@ -3557,7 +3557,7 @@ void KaleidoScope_Draw(PlayState* play) {
         }
     }
 
-    if ((pauseCtx->state >= 0xB) && (pauseCtx->state <= 0x11)) {
+    if ((pauseCtx->state >= 0xB) && (pauseCtx->state <= 0x11) && !hidePages) {
         KaleidoScope_DrawGameOver(play);
     }
 

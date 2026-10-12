@@ -201,6 +201,8 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
     { "CURRENT POSITION", "POSIZIONE ATTUALE" },
     { "All Gold Skulltulas found", "Tutte le Skulltula d'oro trovate" },
     { "Small Keys", "Chiavi" },
+    { "GAME OVER", "GAME OVER" },
+    { "Continue playing?", "Vuoi continuare a giocare?" },
 } };
 
 // Indexed by the DoAction enum (z64.h). Original English labels; Italian added for the new UI.
