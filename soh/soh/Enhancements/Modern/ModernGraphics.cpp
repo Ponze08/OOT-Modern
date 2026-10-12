@@ -21,8 +21,9 @@ struct ManagedSetting {
     float maximumValue;
 };
 
-// Every value here is a visual option already exposed in Settings > Graphics or Enhancements > Graphics.
-const std::array<ManagedSetting, 9> kSettings = { {
+// Every value here is a visual option already exposed in Settings > Graphics, Enhancements > Graphics or the
+// OOT Modern page (visual effects level).
+const std::array<ManagedSetting, 10> kSettings = { {
     { CVAR_SETTING("InterpolationFPS"), false, 20.0f, 60.0f, 60.0f },
     { CVAR_SETTING("MatchRefreshRate"), false, 0.0f, 0.0f, 1.0f },
     { CVAR_MSAA_VALUE, false, 1.0f, 4.0f, 4.0f },
@@ -32,6 +33,7 @@ const std::array<ManagedSetting, 9> kSettings = { {
     { CVAR_ENHANCEMENT("DisableKokiriDrawDistance"), false, 0.0f, 1.0f, 1.0f },
     { CVAR_ENHANCEMENT("NewDrops"), false, 0.0f, 1.0f, 1.0f },
     { CVAR_ENHANCEMENT("PauseMenuAnimatedLink"), false, 0.0f, 1.0f, 1.0f },
+    { CVAR_MODERN_FX_LEVEL, false, 0.0f, 1.0f, 2.0f },
 } };
 
 std::string BackupName(const char* cvar) {

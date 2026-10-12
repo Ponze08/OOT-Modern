@@ -119,6 +119,23 @@ void SohMenu::AddMenuModern() {
                      .DefaultIndex(static_cast<uint32_t>(Modern::GraphicsProfile::Original))
                      .LabelPosition(LabelPositions::Far)
                      .ComponentAlignment(ComponentAlignments::Right));
+    AddWidget(path, "Visual Effects", WIDGET_CVAR_COMBOBOX)
+        .CVar(CVAR_MODERN_FX_LEVEL)
+        .RaceDisable(false)
+        .PreFunc([](WidgetInfo& info) {
+            Localized(Str::GraphicsEffects, Str::GraphicsEffectsTooltip)(info);
+            auto options = std::static_pointer_cast<ComboboxOptions>(info.options);
+            options->comboMap = {
+                { 0, Tr(Str::GraphicsEffectsOff) },
+                { 1, Tr(Str::GraphicsEffectsSubtle) },
+                { 2, Tr(Str::GraphicsEffectsVivid) },
+            };
+        })
+        .Options(ComboboxOptions()
+                     .ComboMap({ { 0, "Off" }, { 1, "Subtle" }, { 2, "Vivid" } })
+                     .DefaultIndex(0)
+                     .LabelPosition(LabelPositions::Far)
+                     .ComponentAlignment(ComponentAlignments::Right));
 
     // Status
     AddWidget(path, "OOT Modern Status", WIDGET_SEPARATOR_TEXT).PreFunc(LocalizedHeader(Str::SectionStatus));

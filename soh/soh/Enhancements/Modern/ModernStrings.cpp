@@ -112,6 +112,14 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
     { "Original", "Originale" },
     { "Modern (60 FPS, 4x MSAA)", "Moderno (60 FPS, MSAA 4x)" },
     { "Maximum (refresh rate, 1.5x resolution)", "Massimo (frequenza schermo, risoluzione 1.5x)" },
+    { "Visual Effects", "Effetti visivi" },
+    { "Soft glow, warmer tones and a light vignette on the 3D world (HUD and text stay sharp). Set by the\n"
+      "graphics profile; Off draws the world exactly as the original.",
+      "Bagliore morbido, toni pi\xC3\xB9 caldi e una leggera vignettatura sul mondo 3D (HUD e testi restano\n"
+      "nitidi). Impostati dal profilo grafico; Disattivati disegna il mondo come l'originale." },
+    { "Off", "Disattivati" },
+    { "Subtle", "Leggeri" },
+    { "Vivid", "Intensi" },
     { "Screens", "Schermate" },
     { "Modern Start and Title Screen", "Avvio e titolo moderni" },
     { "Skips the boot logos, shows the OOT Modern splash and a new start prompt on the title screen.\n"
