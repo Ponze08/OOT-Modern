@@ -2873,6 +2873,15 @@ typedef union Gfx {
         _g->words.w1 = 0;                                              \
     }
 
+// End of the opaque world geometry (procedural grass is drawn here, before translucent geometry)
+#define gSPModernWorldOpaqueEnd(pkt)                                   \
+    {                                                                  \
+        Gfx* _g = (Gfx*)(pkt);                                         \
+                                                                       \
+        _g->words.w0 = _SHIFTL(G_MODERN, 24, 8) | _SHIFTL(3, 0, 8);    \
+        _g->words.w1 = 0;                                              \
+    }
+
 #define gSPExtraGeometryMode(pkt, c, s)                                                 \
     _DW({                                                                               \
         Gfx* _g = (Gfx*)(pkt);                                                          \

@@ -4311,6 +4311,9 @@ bool gfx_modern_handler_custom(F3DGfx** cmd0) {
         case MODERN_WORLD_END:
             gfx->ModernWorldEnd();
             break;
+        case MODERN_WORLD_OPAQUE_END:
+            gfx->ModernWorldOpaqueEnd();
+            break;
         default:
             break;
     }
@@ -5040,10 +5043,23 @@ void Interpreter::ModernWorldBegin(const ModernSceneParams* params) {
     mModernParams = *params;
     mModernWorld = true;
     mModernView.valid = false;
+    if (mModernGroundDirty) {
+        mRapi->ModernSetGround(mModernGround.data(), mModernGround.size() / 12);
+        mModernGroundDirty = false;
+    }
     // Shadows come from the previous pass's geometry: one frame of latency instead of a second display list pass
     std::swap(mModernCasters, mModernCastersPrev);
     mModernCasters.clear();
     mRapi->ModernBeginWorld(mModernParams, mModernCastersPrev.data(), mModernCastersPrev.size() / 9);
+    ModernInvalidateState();
+}
+
+void Interpreter::ModernWorldOpaqueEnd() {
+    Flush();
+    if (!mModernWorld || !mModernView.valid) {
+        return;
+    }
+    mRapi->ModernOpaqueEnd(mModernParams, mModernView);
     ModernInvalidateState();
 }
 
@@ -5620,6 +5636,15 @@ extern "C" void gfx_modern_set_texture_quality(int quality) {
         gfx_texture_cache_clear();
         gfx_shader_cache_clear();
     }
+}
+
+extern "C" void gfx_modern_set_ground(const float* vertices, size_t numTriangles) {
+    auto gfx = Fast::mInstance.lock();
+    if (gfx == nullptr) {
+        return;
+    }
+    gfx->mModernGround.assign(vertices, vertices + numTriangles * 12);
+    gfx->mModernGroundDirty = true;
 }
 
 extern "C" bool gfx_modern_supported(void) {

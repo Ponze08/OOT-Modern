@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 #ifndef __cplusplus
 #include <stdbool.h>
@@ -25,13 +26,26 @@ typedef struct ModernSceneParams {
     float lighting[4];    // x: lighting strength, y: surface relief, z: specular, w: rim light
     float post[4];        // x: ambient occlusion, y: bloom, z: colour grading, w: sharpening
     float extra[4];       // x: shadow quality (0 off, 1 medium, 2 high), y: vignette, z: AO radius, w: fog distance
+    float player[4];      // xyz: player position; w: radius within which grass bends away from the player
+    float wind[4];        // x, y: wind direction on the ground (x, z); z: strength; w: unused
+    float grass[4];       // x: density (0 off), y: blade height, z: radius around the camera, w: unused
+    float sky[4];         // x: procedural sky (0 off), y: vertical field of view (degrees), z: overcast, w: unused
+    float up[4];          // xyz: camera up vector
+    float sunPos[4];      // xyz: unit vector towards the sun (the moon is opposite), w: unused
+    float water[16][4];   // water surfaces near the camera: min x, min z, max x, max z
+    float waterY[4][4];   // their heights (16 values)
+    float waterInfo[4];   // x: number of water surfaces, y..w: unused
 } ModernSceneParams;
 
 #define MODERN_WORLD_BEGIN 1
 #define MODERN_WORLD_END 2
+#define MODERN_WORLD_OPAQUE_END 3
 
 // Texture quality: 0 = original sampling, 1 = mipmaps and anisotropic filtering.
 void gfx_modern_set_texture_quality(int quality);
+// Walkable ground of the current scene for procedural grass: 3 vertices per triangle, each x, y, z and a grass flag
+// (1 = grass, 0 = other ground that hides grass under it). The data is copied.
+void gfx_modern_set_ground(const float* vertices, size_t numTriangles);
 // True when the active rendering backend implements the modern renderer.
 bool gfx_modern_supported(void);
 

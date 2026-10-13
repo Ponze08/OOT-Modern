@@ -571,6 +571,7 @@ class Interpreter {
     // Modern renderer (fast/modern_render.h)
     void ModernWorldBegin(const ModernSceneParams* params);
     void ModernWorldEnd();
+    void ModernWorldOpaqueEnd();
     void ModernInvalidateState();
     bool mModernWorld = false;
     ModernSceneParams mModernParams{};
@@ -578,6 +579,9 @@ class Interpreter {
     // World-space triangles (9 floats each) that cast sun shadows; the previous pass's list draws the shadow map
     std::vector<float> mModernCasters;
     std::vector<float> mModernCastersPrev;
+    // Scene ground for procedural grass (gfx_modern_set_ground), handed to the backend at the next world pass
+    std::vector<float> mModernGround;
+    bool mModernGroundDirty = false;
 };
 
 void gfx_set_target_ucode(UcodeHandlers ucode);

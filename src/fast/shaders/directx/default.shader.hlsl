@@ -122,6 +122,11 @@ cbuffer ModernCB : register(b3) {
     float4 m_lighting;     // x strength, y relief, z specular, w rim
     float4 m_shadowRow[6]; // world -> shadow atlas (u, v, depth) for the near and far cascade
     float4 m_shadowParams; // x enabled, y texel (v), z/w normal offset near/far
+    float4 m_skyZenith;    // sky colours reflected by water; w daylight
+    float4 m_skyHorizon;
+    float4 m_water[16];    // water surfaces of the scene near the camera: min x, min z, max x, max z
+    float4 m_waterY[4];    // their heights
+    float4 m_waterInfo;    // x count
 }
 
 Texture2D<float> g_shadowMap : register(t6);
@@ -158,6 +163,48 @@ float ModernShadow(float3 P, float3 faceN) {
     return farShadow;
 }
 
+// Translucent horizontal surfaces lying on one of the scene's water boxes are water
+float ModernWaterMask(float3 P, float3 faceN) {
+    if (abs(faceN.y) < 0.85) {
+        return 0.0;
+    }
+    int count = (int)m_waterInfo.x;
+    [loop] for (int i = 0; i < count; i++) {
+        float4 b = m_water[i];
+        float y = m_waterY[i >> 2][i & 3];
+        if (P.x > b.x - 4.0 && P.x < b.z + 4.0 && P.z > b.y - 4.0 && P.z < b.w + 4.0 && abs(P.y - y) < 8.0) {
+            return 1.0;
+        }
+    }
+    return 0.0;
+}
+
+// Water: moving waves, Fresnel reflection of the sky and sun glints over the original water colour
+float3 ModernWater(float3 base, inout float alpha, float3 P, float3 V) {
+    float t = m_eye.w;
+    float2 p = P.xz;
+    // Each wave fades out once a pixel covers a good part of its wavelength, so distant water does not alias
+    float fw = max(length(ddx(p)), length(ddy(p)));
+    float2 g = float2(0.0, 0.0);
+    g += float2(0.6, 0.8) * sin(dot(p, float2(0.6, 0.8)) * 0.045 + t * 1.1) * 0.05 * saturate(1.0 - fw * 0.045 * 1.5);
+    g += float2(-0.7, 0.5) * sin(dot(p, float2(-0.7, 0.5)) * 0.07 + t * 1.6) * 0.035 * saturate(1.0 - fw * 0.07 * 1.5);
+    g += float2(0.2, -0.9) * sin(dot(p, float2(0.2, -0.9)) * 0.16 + t * 2.3) * 0.022 * saturate(1.0 - fw * 0.16 * 1.5);
+    g += float2(0.9, 0.1) * sin(dot(p, float2(0.9, 0.1)) * 0.33 + t * 3.1) * 0.014 * saturate(1.0 - fw * 0.33 * 1.5);
+    g += float2(-0.3, -0.6) * sin(dot(p, float2(-0.3, -0.6)) * 0.61 + t * 4.3) * 0.009 * saturate(1.0 - fw * 0.61 * 1.5);
+    float3 N = normalize(float3(-g.x, 1.0, -g.y));
+    N = dot(N, V) < 0.0 ? -N : N;
+    float F = 0.02 + 0.98 * pow(1.0 - saturate(dot(N, V)), 5.0);
+    float3 R = reflect(-V, N);
+    float3 sky = lerp(m_skyHorizon.rgb, m_skyZenith.rgb, pow(saturate(R.y), 0.5));
+    float shadow = lerp(1.0, ModernShadow(P, float3(0.0, 1.0, 0.0)), m_sunColor.a);
+    float rl = saturate(dot(R, m_sunDir.xyz));
+    float glint = (pow(rl, 500.0) * 8.0 + pow(rl, 64.0) * 0.35) * shadow;
+    float3 deep = base * float3(0.6, 0.8, 0.9);
+    float3 c = lerp(deep, sky, saturate(F * 0.9 + 0.08)) + m_sunColor.rgb * glint;
+    alpha = saturate(lerp(alpha, 1.0, saturate(F * 0.8 + 0.15)));
+    return c;
+}
+
 // base: the original colour (texture, vertex colour and combiner). Unlit (pre-lit) geometry gains sun, sky and
 // shadows relative to an average lighting; lit geometry (characters) already has the game's vertex lighting, so
 // only the difference made by shadows and surface relief is applied.
@@ -172,7 +219,7 @@ float3 ModernLight(float3 base, float3 P, float3 N, float3 Nv, float3 faceN, flo
     if (lit) {
         reference = lerp(m_groundColor.rgb, m_skyColor.rgb, saturate(Nv.y * 0.5 + 0.5)) + sun * saturate(dot(Nv, L));
     } else {
-        reference = (m_skyColor.rgb + m_groundColor.rgb) * 0.5 + sun * 0.55;
+        reference = (m_skyColor.rgb + m_groundColor.rgb) * 0.5 + sun * 0.75;
     }
     float3 ratio = lightNow / max(reference, 0.04);
     float3 c = base * lerp(float3(1.0, 1.0, 1.0), ratio, m_lighting.x);
@@ -440,6 +487,13 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
         }
         @end
         texel.rgb = ModernLight(texel.rgb, mP, mN, mNv, mFaceN, mV, mLit);
+        @if(o_alpha && !o_texture_edge)
+            if (ModernWaterMask(mP, mFaceN) > 0.5) {
+                float mAlpha = texel.a;
+                texel.rgb = ModernWater(texel.rgb, mAlpha, mP, mV);
+                texel.a = mAlpha;
+            }
+        @end
     }
     @end
     // TODO discard if alpha is 0?

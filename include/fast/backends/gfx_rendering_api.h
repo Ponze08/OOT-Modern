@@ -91,6 +91,12 @@ class GfxRenderingAPI {
     // Applies the screen-space effects to the current render target.
     virtual void ModernEndWorld(const ModernSceneParams& params, const ModernViewInfo& view) {
     }
+    // After the opaque world geometry: procedural grass.
+    virtual void ModernOpaqueEnd(const ModernSceneParams& params, const ModernViewInfo& view) {
+    }
+    // Ground triangles of the scene (12 floats each: x, y, z, grass flag per vertex).
+    virtual void ModernSetGround(const float* vertices, size_t numTriangles) {
+    }
     // Returns true when the value changed (texture and shader caches must then be rebuilt).
     virtual bool ModernSetTextureQuality(int quality) {
         return false;

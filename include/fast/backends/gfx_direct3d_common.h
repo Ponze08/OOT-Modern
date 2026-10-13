@@ -123,6 +123,8 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     bool ModernSupported() override;
     void ModernBeginWorld(const ModernSceneParams& params, const float* casters, size_t numCasters) override;
     void ModernEndWorld(const ModernSceneParams& params, const ModernViewInfo& view) override;
+    void ModernOpaqueEnd(const ModernSceneParams& params, const ModernViewInfo& view) override;
+    void ModernSetGround(const float* vertices, size_t numTriangles) override;
     bool ModernSetTextureQuality(int quality) override;
 
     PFN_D3D11_CREATE_DEVICE mDX11CreateDevice;
@@ -166,7 +168,8 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     PerDrawCB mPerDrawCbData;
     PerPrimDepthCB mPerPrimDepthCbData;
 
-    std::map<std::pair<uint64_t, uint32_t>, struct ShaderProgramD3D11> mShaderProgramPool;
+    // Full 64-bit option word: bits above 32 carry SHADER_OPT_MODERN (fast/modern_render.h)
+    std::map<std::pair<uint64_t, uint64_t>, struct ShaderProgramD3D11> mShaderProgramPool;
 
     std::vector<struct TextureData> mTextures;
     int mCurrentTile;
@@ -213,6 +216,8 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     void ModernResetStateCache();
     void ModernRestoreTarget();
     void ModernFullscreenPass(ID3D11PixelShader* ps, ModernTarget* target, ID3D11BlendState* blend);
+    void ModernDrawSky(const ModernSceneParams& params);
+    void ModernCopyScene(bool withDepth);
     FilteringMode EffectiveFilterMode() const;
 
     bool mModernInitDone = false;
@@ -250,6 +255,24 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     ModernTarget mModernScene;
     ModernTarget mModernAo[2];
     ModernTarget mModernBloom[5];
+    // Procedural sky
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernSkyPs;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> mModernSkyCb;
+    // Procedural grass: top-down map of the ground around the camera, then instanced blades
+    Microsoft::WRL::ComPtr<ID3D11Buffer> mModernGroundVb;
+    UINT mModernGroundVertices = 0;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> mModernGrassCb;
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> mModernMapVs;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernMapPs;
+    Microsoft::WRL::ComPtr<ID3D11InputLayout> mModernMapLayout;
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> mModernGrassVs[2];
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernGrassPs;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> mModernDepthWriteDss;
+    ModernTarget mModernMap;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> mModernMapDepth;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilView> mModernMapDsv;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> mModernDepthCopy;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> mModernDepthCopySrv;
 };
 
 std::string gfx_direct3d_common_build_shader(size_t& numFloats, const CCFeatures& cc_features,

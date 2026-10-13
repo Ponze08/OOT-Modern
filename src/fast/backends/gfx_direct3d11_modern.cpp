@@ -6,6 +6,7 @@
 // - screen-space effects at the end of the world pass: ambient occlusion, bloom, sharpening and colour grading.
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -42,6 +43,11 @@ struct ModernWorldCB {
     float lighting[4];
     float shadowRow[6][4];
     float shadowParams[4];
+    float skyZenith[4];
+    float skyHorizon[4];
+    float water[16][4];
+    float waterY[4][4];
+    float waterInfo[4];
 };
 
 struct ModernShadowCB {
@@ -384,6 +390,440 @@ void SetRow(float row[4], const float axis[3], float scale, float offset) {
     row[3] = offset;
 }
 
+// World -> clip rows of the game's 3D view (as the interpreter produced them for DirectX: widescreen scale on x,
+// depth in 0..1), their inverse, and the viewport (x, top, width, height) in render target pixels.
+bool BuildViewRows(const ModernViewInfo& view, uint32_t targetHeight, float clip[16], float inv[16], float vp[4]) {
+    for (int i = 0; i < 4; i++) {
+        clip[0 * 4 + i] = view.viewProj[i][0] * view.aspectScale;
+        clip[1 * 4 + i] = view.viewProj[i][1];
+        clip[2 * 4 + i] = (view.viewProj[i][2] + view.viewProj[i][3]) * 0.5f;
+        clip[3 * 4 + i] = view.viewProj[i][3];
+    }
+    vp[0] = (float)view.viewport[0];
+    vp[1] = (float)((int)targetHeight - view.viewport[1] - view.viewport[3]);
+    vp[2] = (float)std::max(view.viewport[2], 1);
+    vp[3] = (float)std::max(view.viewport[3], 1);
+    return Invert4x4(clip, inv);
+}
+
+float Smoothstep(float a, float b, float x) {
+    const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+void Lerp3(const float a[3], const float b[3], float t, float out[3]) {
+    for (int i = 0; i < 3; i++) {
+        out[i] = a[i] + (b[i] - a[i]) * t;
+    }
+}
+
+// Matches cbuffer SkyCB in kSkyShader
+struct ModernSkyCB {
+    float right[4];    // camera right * tan(horizontal half fov)
+    float up[4];       // camera up * tan(vertical half fov)
+    float forward[4];  // w: time
+    float sun[4];      // towards the sun, w: daylight
+    float horizon[4];  // w: overcast
+    float zenith[4];
+    float sunColor[4];
+    float clouds[4];   // x: coverage, y/z: drift, w: night sky brightness
+};
+
+// Matches cbuffer GrassCB in kGrassShader
+struct ModernGrassCB {
+    float clipRow[4][4];
+    float invRow[4][4];
+    float viewport[4];
+    float target[4];
+    float mapRect[4]; // min x, min z, 1 / size, top height
+    float grid[4];    // first cell x, first cell z, cell size, cells per row
+    float params[4];  // blades per cell, height, radius, time
+    float wind[4];
+    float player[4];
+    float eye[4];
+    float centre[4];  // x, z, map texels
+    float fallback[4];
+};
+
+constexpr uint32_t kGrassMapSize = 512;
+
+// Animation clock of the renderer: advances every rendered frame (also between game frames with frame
+// interpolation), so waves, grass and clouds move smoothly
+float AnimationTime() {
+    static const auto start = std::chrono::steady_clock::now();
+    const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
+    return (float)std::fmod(elapsed.count(), 3600.0);
+}
+
+struct SkyColors {
+    float zenith[3];
+    float horizon[3];
+    float sun[3];
+    float day;
+    float overcast;
+};
+
+// Sky colours through the day; the horizon is the scene's fog colour so fogged terrain meets the sky
+SkyColors ComputeSkyColors(const ModernSceneParams& params) {
+    SkyColors sky;
+    const float sunY = params.sunPos[1];
+    sky.day = Smoothstep(-0.12f, 0.2f, sunY);
+    sky.overcast = std::clamp(params.sky[2], 0.0f, 1.0f);
+    const float dayZenith[3] = { 0.24f, 0.45f, 0.80f };
+    const float duskZenith[3] = { 0.13f, 0.15f, 0.34f };
+    const float nightZenith[3] = { 0.006f, 0.010f, 0.032f };
+    const float greyZenith[3] = { 0.42f, 0.45f, 0.5f };
+    float dayPart[3];
+    Lerp3(duskZenith, dayZenith, Smoothstep(0.0f, 0.5f, sunY), dayPart);
+    Lerp3(nightZenith, dayPart, sky.day, sky.zenith);
+    const float g = 0.15f + 0.85f * sky.day;
+    const float grey[3] = { greyZenith[0] * g, greyZenith[1] * g, greyZenith[2] * g };
+    Lerp3(sky.zenith, grey, sky.overcast * 0.8f, sky.zenith);
+    const float fog[3] = { params.fogColor[0], params.fogColor[1], params.fogColor[2] };
+    Lerp3(fog, sky.zenith, 0.12f, sky.horizon);
+    const float warm[3] = { 1.0f, 0.5f, 0.24f };
+    const float white[3] = { 1.0f, 0.95f, 0.86f };
+    Lerp3(warm, white, Smoothstep(0.0f, 0.45f, sunY), sky.sun);
+    return sky;
+}
+
+const char* kSkyShader = R"(
+cbuffer SkyCB : register(b0) {
+    float4 camRight;
+    float4 camUp;
+    float4 camForward;
+    float4 sunDir;
+    float4 horizon;
+    float4 zenith;
+    float4 sunColor;
+    float4 clouds;
+};
+
+struct VSOut {
+    float4 pos : SV_Position;
+    float2 uv : TEXCOORD0;
+};
+
+float Hash2(float2 p) {
+    p = frac(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return frac(p.x * p.y);
+}
+
+float Noise(float2 p) {
+    float2 i = floor(p);
+    float2 f = frac(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float a = Hash2(i);
+    float b = Hash2(i + float2(1.0, 0.0));
+    float c = Hash2(i + float2(0.0, 1.0));
+    float d = Hash2(i + float2(1.0, 1.0));
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
+float Fbm(float2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    [unroll] for (int i = 0; i < 6; i++) {
+        v += Noise(p) * a;
+        p = p * 2.03 + float2(17.1, 9.3);
+        a *= 0.5;
+    }
+    return v;
+}
+
+float4 PSSky(VSOut i) : SV_Target {
+    float2 ndc = float2(i.uv.x * 2.0 - 1.0, 1.0 - i.uv.y * 2.0);
+    float3 dir = normalize(camForward.xyz + camRight.xyz * ndc.x + camUp.xyz * ndc.y);
+    float h = dir.y;
+    float day = sunDir.w;
+    float overcast = horizon.w;
+
+    // Sky gradient from the scene's fog colour at the horizon (so distant terrain blends in) to the zenith
+    float3 col = lerp(horizon.rgb, zenith.rgb, pow(saturate(h), 0.5));
+    col = h < 0.0 ? horizon.rgb * (1.0 + h * 0.4) : col;
+
+    // Sun glow (stronger near the horizon at dawn and dusk) and disc
+    float cs = dot(dir, sunDir.xyz);
+    float glow = pow(saturate(cs), 6.0) * 0.25 + pow(saturate(cs), 48.0) * 0.45 + pow(saturate(cs), 600.0) * 0.8;
+    col += sunColor.rgb * glow * (1.0 - overcast * 0.7) * saturate(day * 1.5);
+    float disc = smoothstep(0.99935, 0.99965, cs) * saturate(day * 3.0) * (1.0 - overcast);
+    col = lerp(col, sunColor.rgb * 1.3 + 0.35, disc);
+
+    // Moon and stars at night
+    float night = 1.0 - day;
+    float cm = dot(dir, -sunDir.xyz);
+    float moon = smoothstep(0.99955, 0.99975, cm) * night * (1.0 - overcast);
+    float moonShade = 0.75 + 0.25 * Noise(dir.xz * 900.0);
+    col = lerp(col, float3(0.86, 0.88, 0.93) * moonShade, moon);
+    col += float3(0.5, 0.55, 0.7) * pow(saturate(cm), 200.0) * 0.25 * night;
+    if (h > 0.0 && night > 0.05) {
+        float3 sd = dir * 420.0;
+        float2 cell = floor(sd.xz / max(h, 0.15) * 0.35);
+        float star = Hash2(cell);
+        float twinkle = 0.6 + 0.4 * sin(camForward.w * 3.0 + star * 50.0);
+        col += step(0.9965, star) * twinkle * night * clouds.w * saturate(h * 4.0) * (1.0 - overcast);
+    }
+
+    // Clouds on a plane above the world, lit by the sun from the side
+    if (h > 0.0) {
+        float2 p = dir.xz / (h + 0.06) * 1.2 + clouds.yz;
+        float n = Fbm(p);
+        float cover = smoothstep(1.0 - clouds.x, 1.0 - clouds.x + 0.35, n);
+        float detail = Fbm(p * 2.7 + 3.0);
+        float lit = saturate(0.55 + (detail - 0.5) * 1.4 + dot(normalize(float3(dir.x, 0.0, dir.z) + 1e-4), sunDir.xyz) * 0.25);
+        float3 shadowSide = lerp(horizon.rgb, zenith.rgb, 0.45) * lerp(0.75, 0.55, overcast);
+        float3 sunSide = lerp(float3(1.0, 1.0, 1.0), sunColor.rgb, 0.35) * lerp(1.0, 0.75, overcast) * (0.25 + 0.75 * day);
+        float3 cloudCol = lerp(shadowSide, sunSide, lit);
+        cloudCol += sunColor.rgb * pow(saturate(cs), 12.0) * 0.5 * day * (1.0 - cover * 0.5);
+        col = lerp(col, cloudCol, cover * smoothstep(0.0, 0.12, h) * 0.95);
+    }
+    return float4(col, 1.0);
+}
+)";
+
+const char* kGrassShader = R"(
+cbuffer GrassCB : register(b0) {
+    float4 clipRow[4];
+    float4 invRow[4];
+    float4 viewport;
+    float4 target;
+    float4 mapRect;
+    float4 grid;
+    float4 params;
+    float4 wind;
+    float4 player;
+    float4 eye;
+    float4 centre;
+    float4 fallback;
+};
+
+cbuffer ModernCB : register(b3) {
+    float4 m_sunDir;
+    float4 m_sunColor;
+    float4 m_skyColor;
+    float4 m_groundColor;
+    float4 m_eye;
+    float4 m_lighting;
+    float4 m_shadowRow[6];
+    float4 m_shadowParams;
+};
+
+Texture2D<float2> g_map : register(t0);
+Texture2D g_color : register(t1);
+#if MODERN_MSAA
+Texture2DMS<float> g_depth : register(t2);
+#else
+Texture2D<float> g_depth : register(t2);
+#endif
+Texture2D<float> g_shadowMap : register(t6);
+SamplerComparisonState g_shadowSampler : register(s6);
+
+float ModernPcf(float3 s, float2 texel) {
+    float sum = 0.0;
+    [unroll] for (int y = -1; y <= 1; y++) {
+        [unroll] for (int x = -1; x <= 1; x++) {
+            sum += g_shadowMap.SampleCmpLevelZero(g_shadowSampler, s.xy + float2(x, y) * texel, s.z);
+        }
+    }
+    return sum / 9.0;
+}
+
+float ModernShadow(float3 P) {
+    if (m_shadowParams.x < 0.5) {
+        return 1.0;
+    }
+    float2 texel = float2(m_shadowParams.y * 0.5, m_shadowParams.y);
+    float4 p0 = float4(P + float3(0.0, m_shadowParams.z, 0.0), 1.0);
+    float3 s0 = float3(dot(m_shadowRow[0], p0), dot(m_shadowRow[1], p0), dot(m_shadowRow[2], p0));
+    float e0 = max(abs(s0.x * 4.0 - 1.0), abs(s0.y * 2.0 - 1.0));
+    float4 p1 = float4(P + float3(0.0, m_shadowParams.w, 0.0), 1.0);
+    float3 s1 = float3(dot(m_shadowRow[3], p1), dot(m_shadowRow[4], p1), dot(m_shadowRow[5], p1));
+    float e1 = max(abs(s1.x * 4.0 - 3.0), abs(s1.y * 2.0 - 1.0));
+    float farShadow = 1.0;
+    if (e1 < 0.97 && s1.z < 1.0) {
+        farShadow = lerp(ModernPcf(s1, texel), 1.0, smoothstep(0.8, 0.97, e1));
+    }
+    if (e0 < 0.95 && s0.z < 1.0) {
+        return lerp(ModernPcf(s0, texel), farShadow, smoothstep(0.8, 0.95, e0));
+    }
+    return farShadow;
+}
+
+// Top-down map of the ground around the camera: height of the highest surface and whether it is grass
+struct MapOut {
+    float4 pos : SV_Position;
+    float2 value : TEXCOORD0;
+};
+
+MapOut VSMap(float4 v : POSITION) {
+    MapOut o;
+    float u = (v.x - mapRect.x) * mapRect.z;
+    float w = (v.z - mapRect.y) * mapRect.z;
+    o.pos = float4(u * 2.0 - 1.0, 1.0 - w * 2.0, saturate((mapRect.w - v.y) / 16000.0), 1.0);
+    o.value = float2(v.y, v.w);
+    return o;
+}
+
+float2 PSMap(MapOut i) : SV_Target {
+    return i.value;
+}
+
+uint Hash(uint x) {
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+
+float Rand(inout uint s) {
+    s = Hash(s + 0x9e3779b9u);
+    return (s & 0xFFFFFFu) / 16777216.0;
+}
+
+float LoadDepth(int2 p) {
+    p = clamp(p, int2(0, 0), int2(target.xy) - 1);
+#if MODERN_MSAA
+    return g_depth.Load(p, 0);
+#else
+    return g_depth.Load(int3(p, 0));
+#endif
+}
+
+float4 ClipOf(float3 p) {
+    float4 q = float4(p, 1.0);
+    return float4(dot(clipRow[0], q), dot(clipRow[1], q), dot(clipRow[2], q), dot(clipRow[3], q));
+}
+
+float3 WorldPos(float2 px, float d) {
+    float2 ndc = float2((px.x - viewport.x) / viewport.z * 2.0 - 1.0, 1.0 - (px.y - viewport.y) / viewport.w * 2.0);
+    float4 c = float4(ndc, d, 1.0);
+    float4 w = float4(dot(invRow[0], c), dot(invRow[1], c), dot(invRow[2], c), dot(invRow[3], c));
+    return w.xyz / w.w;
+}
+
+// Height (x) and grass coverage (y) at a world position, bilinear over the map texels that have ground
+float2 SampleMap(float2 xz) {
+    int n = (int)centre.z;
+    float2 t = (xz - mapRect.xy) * mapRect.z * centre.z - 0.5;
+    int2 b = int2(floor(t));
+    float2 f = t - b;
+    float hs = 0.0;
+    float ws = 0.0;
+    float g = 0.0;
+    [unroll] for (int k = 0; k < 4; k++) {
+        int2 o = int2(k & 1, k >> 1);
+        float2 v = g_map.Load(int3(clamp(b + o, int2(0, 0), int2(n - 1, n - 1)), 0));
+        float w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+        if (v.x > -50000.0) {
+            hs += v.x * w;
+            ws += w;
+        }
+        g += v.y * w;
+    }
+    return float2(ws > 0.0 ? hs / ws : -100000.0, g);
+}
+
+struct GrassOut {
+    float4 pos : SV_Position;
+    float3 color : COLOR0;
+    float3 world : TEXCOORD0;
+    float t : TEXCOORD1;
+};
+
+GrassOut Hidden() {
+    GrassOut o = (GrassOut)0;
+    o.pos = float4(2.0, 2.0, 2.0, 1.0);
+    return o;
+}
+
+GrassOut VSGrass(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    uint perCell = max((uint)params.x, 1u);
+    uint cell = iid / perCell;
+    uint n = (uint)grid.w;
+    int2 wc = int2(grid.xy) + int2(cell % n, cell / n);
+    uint seed = Hash(uint(wc.x) * 73856093u ^ uint(wc.y) * 19349663u ^ (iid % perCell) * 83492791u);
+    float2 xz = (float2(wc) + float2(Rand(seed), Rand(seed))) * grid.z;
+    float radius = params.z;
+    float dist = length(xz - eye.xz);
+    float fromCentre = length(xz - centre.xy);
+    if (fromCentre > radius || dist > radius * 1.3) {
+        return Hidden();
+    }
+    // Blades shrink towards the edge of the area so it has no visible border
+    float edge = min(smoothstep(radius, radius * 0.65, fromCentre), smoothstep(radius * 1.3, radius * 0.8, dist));
+    if (Rand(seed) > saturate(1.7 - 1.5 * dist / (radius * 1.3))) {
+        return Hidden();
+    }
+    float2 m = SampleMap(xz);
+    if (m.y < 0.6) {
+        return Hidden();
+    }
+    float3 root = float3(xz.x, m.x, xz.y);
+
+    // Colour and height of the visible ground under the blade, from the frame drawn so far: the blade matches
+    // the terrain texture, its lighting, shadows and fog exactly
+    float3 col = fallback.rgb;
+    float4 rc = ClipOf(root);
+    if (rc.w > 1.0) {
+        float2 ndc = rc.xy / rc.w;
+        float2 px = float2(viewport.x + (ndc.x * 0.5 + 0.5) * viewport.z,
+                           viewport.y + (0.5 - ndc.y * 0.5) * viewport.w);
+        if (px.x >= 0.0 && px.y >= 0.0 && px.x < target.x && px.y < target.y) {
+            float3 vis = WorldPos(px, LoadDepth(int2(px)));
+            float rootDist = length(root - eye.xyz);
+            if (abs(vis.y - root.y) < 10.0 && length(vis.xz - root.xz) < 10.0 + rootDist * 0.01) {
+                root.y = vis.y;
+                col = g_color.Load(int3(int2(px), 0)).rgb;
+            } else if (length(vis - eye.xyz) > rootDist - 8.0) {
+                col = g_color.Load(int3(int2(px), 0)).rgb;
+            }
+        }
+    }
+
+    float height = params.y * lerp(0.55, 1.35, Rand(seed)) * edge;
+    float angle = Rand(seed) * 6.2831853;
+    float2 facing = float2(cos(angle), sin(angle));
+    float leanAngle = Rand(seed) * 6.2831853;
+    float2 bend = float2(cos(leanAngle), sin(leanAngle)) * 0.35 * Rand(seed);
+    float time = params.w;
+    float gust = 0.5 + 0.5 * sin(time * 1.3 + dot(xz, float2(0.011, 0.017)));
+    bend += wind.xy * wind.z * (0.25 + 0.75 * gust) * (0.85 + 0.3 * sin(time * 4.0 + Rand(seed) * 6.2831853));
+    float2 away = xz - player.xz;
+    float pd = length(away);
+    if (pd < player.w && abs(root.y - player.y) < 40.0) {
+        bend += (away / max(pd, 0.01)) * (1.0 - pd / player.w) * 1.6;
+    }
+    float bendLen = length(bend);
+    bend = bendLen > 1.5 ? bend * (1.5 / bendLen) : bend;
+    float widthScale = lerp(0.8, 1.3, Rand(seed));
+
+    uint seg = vid / 2;
+    float t = vid >= 6 ? 1.0 : seg / 3.0;
+    float side = (vid & 1) ? 0.5 : -0.5;
+    float width = 1.6 * (1.0 - t) * widthScale;
+    float rise = height * t * (1.0 - 0.35 * min(dot(bend, bend), 1.0));
+    float3 p = root + float3(0.0, rise, 0.0) + float3(bend.x, 0.0, bend.y) * height * t * t;
+    p += float3(-facing.y, 0.0, facing.x) * width * side;
+
+    GrassOut o;
+    o.pos = ClipOf(p);
+    o.color = col;
+    o.world = p;
+    o.t = t;
+    return o;
+}
+
+float4 PSGrass(GrassOut i) : SV_Target {
+    float shadow = lerp(1.0, ModernShadow(i.world), m_sunColor.a);
+    float3 c = i.color * lerp(0.62, 1.12, i.t);
+    c += m_sunColor.rgb * 0.15 * i.t * i.t * shadow;
+    return float4(c, 1.0);
+}
+)";
+
 } // namespace
 
 FilteringMode GfxRenderingAPIDX11::EffectiveFilterMode() const {
@@ -437,7 +877,38 @@ bool GfxRenderingAPIDX11::ModernInit() {
         return SUCCEEDED(mDevice->CreateBuffer(&desc, nullptr, out.GetAddressOf()));
     };
     if (!makeCb(sizeof(ModernWorldCB), mModernWorldCb) || !makeCb(sizeof(ModernShadowCB), mModernShadowCb) ||
-        !makeCb(sizeof(ModernPostCB), mModernPostCb) || !makeCb(sizeof(ModernPassCB), mModernPassCb)) {
+        !makeCb(sizeof(ModernPostCB), mModernPostCb) || !makeCb(sizeof(ModernPassCB), mModernPassCb) ||
+        !makeCb(sizeof(ModernSkyCB), mModernSkyCb) || !makeCb(sizeof(ModernGrassCB), mModernGrassCb)) {
+        return false;
+    }
+
+    ComPtr<ID3DBlob> skyPs = ModernCompile(kSkyShader, "PSSky", "ps_4_1", false);
+    ComPtr<ID3DBlob> mapVs = ModernCompile(kGrassShader, "VSMap", "vs_4_1", false);
+    ComPtr<ID3DBlob> mapPs = ModernCompile(kGrassShader, "PSMap", "ps_4_1", false);
+    ComPtr<ID3DBlob> grassVs = ModernCompile(kGrassShader, "VSGrass", "vs_4_1", false);
+    ComPtr<ID3DBlob> grassVsMsaa = ModernCompile(kGrassShader, "VSGrass", "vs_4_1", true);
+    ComPtr<ID3DBlob> grassPs = ModernCompile(kGrassShader, "PSGrass", "ps_4_1", false);
+    if (skyPs == nullptr || mapVs == nullptr || mapPs == nullptr || grassVs == nullptr || grassVsMsaa == nullptr ||
+        grassPs == nullptr) {
+        return false;
+    }
+    const D3D11_INPUT_ELEMENT_DESC mapInput = {
+        "POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0
+    };
+    if (FAILED(mDevice->CreatePixelShader(skyPs->GetBufferPointer(), skyPs->GetBufferSize(), nullptr,
+                                          mModernSkyPs.GetAddressOf())) ||
+        FAILED(mDevice->CreateVertexShader(mapVs->GetBufferPointer(), mapVs->GetBufferSize(), nullptr,
+                                           mModernMapVs.GetAddressOf())) ||
+        FAILED(mDevice->CreatePixelShader(mapPs->GetBufferPointer(), mapPs->GetBufferSize(), nullptr,
+                                          mModernMapPs.GetAddressOf())) ||
+        FAILED(mDevice->CreateInputLayout(&mapInput, 1, mapVs->GetBufferPointer(), mapVs->GetBufferSize(),
+                                          mModernMapLayout.GetAddressOf())) ||
+        FAILED(mDevice->CreateVertexShader(grassVs->GetBufferPointer(), grassVs->GetBufferSize(), nullptr,
+                                           mModernGrassVs[0].GetAddressOf())) ||
+        FAILED(mDevice->CreateVertexShader(grassVsMsaa->GetBufferPointer(), grassVsMsaa->GetBufferSize(), nullptr,
+                                           mModernGrassVs[1].GetAddressOf())) ||
+        FAILED(mDevice->CreatePixelShader(grassPs->GetBufferPointer(), grassPs->GetBufferSize(), nullptr,
+                                          mModernGrassPs.GetAddressOf()))) {
         return false;
     }
 
@@ -497,6 +968,8 @@ bool GfxRenderingAPIDX11::ModernInit() {
     ds.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
     ds.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
     ThrowIfFailed(mDevice->CreateDepthStencilState(&ds, mModernShadowDss.GetAddressOf()));
+    ds.DepthFunc = D3D11_COMPARISON_LESS;
+    ThrowIfFailed(mDevice->CreateDepthStencilState(&ds, mModernDepthWriteDss.GetAddressOf()));
     ds.DepthEnable = FALSE;
     ds.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
     ThrowIfFailed(mDevice->CreateDepthStencilState(&ds, mModernPostDss.GetAddressOf()));
@@ -610,6 +1083,245 @@ void GfxRenderingAPIDX11::ModernFullscreenPass(ID3D11PixelShader* ps, ModernTarg
     mContext->Draw(3, 0);
 }
 
+void GfxRenderingAPIDX11::ModernCopyScene(bool withDepth) {
+    FramebufferDX11& fb = mFrameBuffers[mCurrentFramebuffer];
+    TextureData& fbTex = mTextures[fb.texture_id];
+    D3D11_TEXTURE2D_DESC desc;
+    fbTex.texture->GetDesc(&desc);
+    ModernEnsureTarget(mModernScene, desc.Width, desc.Height, desc.Format);
+    if (desc.SampleDesc.Count > 1) {
+        mContext->ResolveSubresource(mModernScene.texture.Get(), 0, fbTex.texture.Get(), 0, desc.Format);
+    } else {
+        mContext->CopyResource(mModernScene.texture.Get(), fbTex.texture.Get());
+    }
+    if (!withDepth || fb.depth_stencil_view == nullptr) {
+        return;
+    }
+    ComPtr<ID3D11Resource> depthResource;
+    fb.depth_stencil_view->GetResource(depthResource.GetAddressOf());
+    ComPtr<ID3D11Texture2D> depthTexture;
+    if (FAILED(depthResource.As(&depthTexture))) {
+        return;
+    }
+    D3D11_TEXTURE2D_DESC depthDesc;
+    depthTexture->GetDesc(&depthDesc);
+    D3D11_TEXTURE2D_DESC copyDesc = {};
+    if (mModernDepthCopy != nullptr) {
+        mModernDepthCopy->GetDesc(&copyDesc);
+    }
+    if (mModernDepthCopy == nullptr || copyDesc.Width != depthDesc.Width || copyDesc.Height != depthDesc.Height ||
+        copyDesc.SampleDesc.Count != depthDesc.SampleDesc.Count || copyDesc.Format != depthDesc.Format) {
+        mModernDepthCopySrv.Reset();
+        mModernDepthCopy.Reset();
+        copyDesc = depthDesc;
+        copyDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        ThrowIfFailed(mDevice->CreateTexture2D(&copyDesc, nullptr, mModernDepthCopy.GetAddressOf()));
+        D3D11_SHADER_RESOURCE_VIEW_DESC srv = {};
+        srv.Format = DXGI_FORMAT_R32_FLOAT;
+        if (depthDesc.SampleDesc.Count > 1) {
+            srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS;
+        } else {
+            srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+            srv.Texture2D.MipLevels = 1;
+        }
+        ThrowIfFailed(
+            mDevice->CreateShaderResourceView(mModernDepthCopy.Get(), &srv, mModernDepthCopySrv.GetAddressOf()));
+    }
+    mContext->CopyResource(mModernDepthCopy.Get(), depthTexture.Get());
+}
+
+void GfxRenderingAPIDX11::ModernDrawSky(const ModernSceneParams& params) {
+    FramebufferDX11& fb = mFrameBuffers[mCurrentFramebuffer];
+    TextureData& fbTex = mTextures[fb.texture_id];
+    if (fb.render_target_view == nullptr || fbTex.width == 0 || fbTex.height == 0) {
+        return;
+    }
+
+    float forward[3] = { params.at[0] - params.eye[0], params.at[1] - params.eye[1], params.at[2] - params.eye[2] };
+    Normalize3(forward);
+    float up[3] = { params.up[0], params.up[1], params.up[2] };
+    float right[3];
+    Cross3(forward, up, right);
+    Normalize3(right);
+    Cross3(right, forward, up);
+    const float tanY = std::tan(std::clamp(params.sky[1], 10.0f, 150.0f) * 0.5f * 3.14159265f / 180.0f);
+    const float tanX = tanY * (float)fbTex.width / (float)fbTex.height;
+
+    ModernSkyCB cb = {};
+    for (int i = 0; i < 3; i++) {
+        cb.right[i] = right[i] * tanX;
+        cb.up[i] = up[i] * tanY;
+        cb.forward[i] = forward[i];
+        cb.sun[i] = params.sunPos[i];
+    }
+    cb.forward[3] = AnimationTime();
+    const SkyColors sky = ComputeSkyColors(params);
+    cb.sun[3] = sky.day;
+    for (int i = 0; i < 3; i++) {
+        cb.zenith[i] = sky.zenith[i];
+        cb.horizon[i] = sky.horizon[i];
+        cb.sunColor[i] = sky.sun[i];
+    }
+    cb.horizon[3] = sky.overcast;
+    const float drift = AnimationTime() * 0.004f * (0.4f + params.wind[2]);
+    cb.clouds[0] = 0.42f + 0.45f * sky.overcast;
+    cb.clouds[1] = drift * (params.wind[0] != 0.0f || params.wind[1] != 0.0f ? params.wind[0] : 1.0f);
+    cb.clouds[2] = drift * (params.wind[0] != 0.0f || params.wind[1] != 0.0f ? params.wind[1] : 0.3f);
+    cb.clouds[3] = 0.9f;
+    ModernUpdateBuffer(mModernSkyCb.Get(), &cb, sizeof(cb));
+
+    mContext->OMSetRenderTargets(1, fb.render_target_view.GetAddressOf(), nullptr);
+    D3D11_VIEWPORT vp = { 0.0f, 0.0f, (float)fbTex.width, (float)fbTex.height, 0.0f, 1.0f };
+    mContext->RSSetViewports(1, &vp);
+    mContext->IASetInputLayout(nullptr);
+    mContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    mContext->VSSetShader(mModernFullscreenVs.Get(), nullptr, 0);
+    mContext->RSSetState(mModernPostRs.Get());
+    mContext->OMSetDepthStencilState(mModernPostDss.Get(), 0);
+    mContext->PSSetConstantBuffers(0, 1, mModernSkyCb.GetAddressOf());
+    ModernFullscreenPass(mModernSkyPs.Get(), nullptr, mModernBlendOpaque.Get());
+    ModernRestoreTarget();
+}
+
+void GfxRenderingAPIDX11::ModernSetGround(const float* vertices, size_t numTriangles) {
+    mModernGroundVb.Reset();
+    mModernGroundVertices = 0;
+    if (!ModernInit() || vertices == nullptr || numTriangles == 0) {
+        return;
+    }
+    D3D11_BUFFER_DESC desc = {};
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    desc.ByteWidth = (UINT)(numTriangles * 12 * sizeof(float));
+    desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA data = { vertices, 0, 0 };
+    if (SUCCEEDED(mDevice->CreateBuffer(&desc, &data, mModernGroundVb.GetAddressOf()))) {
+        mModernGroundVertices = (UINT)(numTriangles * 3);
+    }
+}
+
+void GfxRenderingAPIDX11::ModernOpaqueEnd(const ModernSceneParams& params, const ModernViewInfo& view) {
+    if (!mModernReady || params.grass[0] <= 0.0f || mModernGroundVertices == 0 || !view.valid) {
+        return;
+    }
+    FramebufferDX11& fb = mFrameBuffers[mCurrentFramebuffer];
+    TextureData& fbTex = mTextures[fb.texture_id];
+    if (fb.render_target_view == nullptr || !fb.has_depth_buffer || fb.depth_stencil_view == nullptr) {
+        return;
+    }
+    D3D11_TEXTURE2D_DESC desc;
+    fbTex.texture->GetDesc(&desc);
+
+    ModernGrassCB cb = {};
+    float clip[16], inv[16];
+    if (!BuildViewRows(view, desc.Height, clip, inv, cb.viewport)) {
+        return;
+    }
+    memcpy(cb.clipRow, clip, sizeof(clip));
+    memcpy(cb.invRow, inv, sizeof(inv));
+    cb.target[0] = (float)desc.Width;
+    cb.target[1] = (float)desc.Height;
+    cb.target[2] = 1.0f / desc.Width;
+    cb.target[3] = 1.0f / desc.Height;
+
+    // Area around the camera, pushed forward along the view so few blades are spent behind it
+    const float radius = std::clamp(params.grass[2], 200.0f, 2000.0f);
+    float view2[2] = { params.at[0] - params.eye[0], params.at[2] - params.eye[2] };
+    const float len = std::sqrt(view2[0] * view2[0] + view2[1] * view2[1]);
+    if (len > 1e-3f) {
+        view2[0] /= len;
+        view2[1] /= len;
+    } else {
+        view2[0] = 0.0f;
+        view2[1] = 1.0f;
+    }
+    const float cx = params.eye[0] + view2[0] * radius * 0.45f;
+    const float cz = params.eye[2] + view2[1] * radius * 0.45f;
+    const float cell = params.grass[0] >= 2.0f ? 3.6f : 4.6f;
+    const int firstX = (int)std::floor((cx - radius) / cell);
+    const int firstZ = (int)std::floor((cz - radius) / cell);
+    const int perRow = (int)std::ceil(2.0f * radius / cell) + 2;
+    const UINT perCell = 2;
+    const UINT instances = (UINT)std::min<int64_t>((int64_t)perRow * perRow * perCell, 4000000);
+    const float mapSize = 2.0f * radius + 200.0f;
+    cb.mapRect[0] = cx - mapSize * 0.5f;
+    cb.mapRect[1] = cz - mapSize * 0.5f;
+    cb.mapRect[2] = 1.0f / mapSize;
+    cb.mapRect[3] = params.eye[1] + 6000.0f;
+    cb.grid[0] = (float)firstX;
+    cb.grid[1] = (float)firstZ;
+    cb.grid[2] = cell;
+    cb.grid[3] = (float)perRow;
+    cb.params[0] = (float)perCell;
+    cb.params[1] = std::max(params.grass[1], 1.0f);
+    cb.params[2] = radius;
+    cb.params[3] = AnimationTime();
+    memcpy(cb.wind, params.wind, sizeof(cb.wind));
+    memcpy(cb.player, params.player, sizeof(cb.player));
+    memcpy(cb.eye, params.eye, sizeof(cb.eye));
+    cb.centre[0] = cx;
+    cb.centre[1] = cz;
+    cb.centre[2] = (float)kGrassMapSize;
+    cb.fallback[0] = params.skyColor[0] * 0.30f + 0.05f;
+    cb.fallback[1] = params.skyColor[1] * 0.45f + 0.08f;
+    cb.fallback[2] = params.skyColor[2] * 0.18f + 0.02f;
+    ModernUpdateBuffer(mModernGrassCb.Get(), &cb, sizeof(cb));
+
+    ID3D11ShaderResourceView* nullSrvs[3] = {};
+    mContext->VSSetShaderResources(0, 3, nullSrvs);
+    ModernCopyScene(true);
+
+    // 1. Top-down map of the ground
+    ModernEnsureTarget(mModernMap, kGrassMapSize, kGrassMapSize, DXGI_FORMAT_R32G32_FLOAT);
+    if (mModernMapDepth == nullptr) {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = td.Height = kGrassMapSize;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_D32_FLOAT;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+        ThrowIfFailed(mDevice->CreateTexture2D(&td, nullptr, mModernMapDepth.GetAddressOf()));
+        ThrowIfFailed(mDevice->CreateDepthStencilView(mModernMapDepth.Get(), nullptr, mModernMapDsv.GetAddressOf()));
+    }
+    const float empty[4] = { -100000.0f, 0.0f, 0.0f, 0.0f };
+    mContext->OMSetRenderTargets(1, mModernMap.rtv.GetAddressOf(), mModernMapDsv.Get());
+    mContext->ClearRenderTargetView(mModernMap.rtv.Get(), empty);
+    mContext->ClearDepthStencilView(mModernMapDsv.Get(), D3D11_CLEAR_DEPTH, 1.0f, 0);
+    D3D11_VIEWPORT mapVp = { 0.0f, 0.0f, (float)kGrassMapSize, (float)kGrassMapSize, 0.0f, 1.0f };
+    mContext->RSSetViewports(1, &mapVp);
+    const UINT stride = 4 * sizeof(float);
+    const UINT offset = 0;
+    mContext->IASetVertexBuffers(0, 1, mModernGroundVb.GetAddressOf(), &stride, &offset);
+    mContext->IASetInputLayout(mModernMapLayout.Get());
+    mContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    mContext->VSSetShader(mModernMapVs.Get(), nullptr, 0);
+    mContext->VSSetConstantBuffers(0, 1, mModernGrassCb.GetAddressOf());
+    mContext->PSSetShader(mModernMapPs.Get(), nullptr, 0);
+    mContext->PSSetConstantBuffers(0, 1, mModernGrassCb.GetAddressOf());
+    mContext->RSSetState(mModernPostRs.Get());
+    mContext->OMSetDepthStencilState(mModernDepthWriteDss.Get(), 0);
+    mContext->OMSetBlendState(mModernBlendOpaque.Get(), nullptr, 0xFFFFFFFF);
+    mContext->Draw(mModernGroundVertices, 0);
+
+    // 2. Blades, depth-tested and written into the frame like any opaque geometry
+    mContext->OMSetRenderTargets(1, fb.render_target_view.GetAddressOf(), fb.depth_stencil_view.Get());
+    D3D11_VIEWPORT vp = { cb.viewport[0], cb.viewport[1], cb.viewport[2], cb.viewport[3], 0.0f, 1.0f };
+    mContext->RSSetViewports(1, &vp);
+    mContext->IASetInputLayout(nullptr);
+    mContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    const bool msaa = desc.SampleDesc.Count > 1;
+    mContext->VSSetShader(mModernGrassVs[msaa ? 1 : 0].Get(), nullptr, 0);
+    ID3D11ShaderResourceView* srvs[3] = { mModernMap.srv.Get(), mModernScene.srv.Get(), mModernDepthCopySrv.Get() };
+    mContext->VSSetShaderResources(0, 3, srvs);
+    mContext->PSSetShader(mModernGrassPs.Get(), nullptr, 0);
+    mContext->DrawInstanced(7, instances, 0, 0);
+    mContext->VSSetShaderResources(0, 3, nullSrvs);
+
+    ModernRestoreTarget();
+    ModernResetStateCache();
+}
+
 void GfxRenderingAPIDX11::ModernBeginWorld(const ModernSceneParams& params, const float* casters,
                                            size_t numCasters) {
     if (!ModernInit()) {
@@ -622,6 +1334,7 @@ void GfxRenderingAPIDX11::ModernBeginWorld(const ModernSceneParams& params, cons
     memcpy(cb.skyColor, params.skyColor, sizeof(cb.skyColor));
     memcpy(cb.groundColor, params.groundColor, sizeof(cb.groundColor));
     memcpy(cb.eye, params.eye, sizeof(cb.eye));
+    cb.eye[3] = AnimationTime();
     memcpy(cb.lighting, params.lighting, sizeof(cb.lighting));
 
     float L[3] = { params.sunDir[0], params.sunDir[1], params.sunDir[2] };
@@ -744,6 +1457,22 @@ void GfxRenderingAPIDX11::ModernBeginWorld(const ModernSceneParams& params, cons
         cb.shadowParams[3] = offsets[1];
     }
 
+    // Procedural sky behind everything the game draws (it replaces the original skybox, which is skipped)
+    if (params.sky[0] > 0.5f) {
+        ModernDrawSky(params);
+    }
+
+    // Sky colours reflected by water, and the water surfaces near the camera
+    const SkyColors sky = ComputeSkyColors(params);
+    for (int i = 0; i < 3; i++) {
+        cb.skyZenith[i] = sky.zenith[i];
+        cb.skyHorizon[i] = sky.horizon[i];
+    }
+    cb.skyZenith[3] = sky.day;
+    memcpy(cb.water, params.water, sizeof(cb.water));
+    memcpy(cb.waterY, params.waterY, sizeof(cb.waterY));
+    memcpy(cb.waterInfo, params.waterInfo, sizeof(cb.waterInfo));
+
     ModernUpdateBuffer(mModernWorldCb.Get(), &cb, sizeof(cb));
     ModernResetStateCache();
     if (shadows) {
@@ -819,7 +1548,7 @@ void GfxRenderingAPIDX11::ModernEndWorld(const ModernSceneParams& params, const 
     cb.ao[1] = std::max(params.extra[2], 1.0f);
     cb.ao[2] = std::max(params.extra[3], 100.0f) * 0.5f;
     cb.ao[3] = std::max(params.extra[3], 100.0f);
-    cb.bloom[0] = 0.62f;
+    cb.bloom[0] = 0.75f;
     cb.bloom[1] = 0.25f;
     cb.bloom[2] = bloomIntensity;
     cb.grade[0] = gradeAmount;
