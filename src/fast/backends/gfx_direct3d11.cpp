@@ -1,5 +1,6 @@
 #ifdef ENABLE_DX11
 
+#include <algorithm>
 #include <cstdio>
 #include <vector>
 #include <cmath>
@@ -260,7 +261,7 @@ void GfxRenderingAPIDX11::Init() {
     ZeroMemory(&vertex_buffer_desc, sizeof(D3D11_BUFFER_DESC));
 
     vertex_buffer_desc.Usage = D3D11_USAGE_DYNAMIC;
-    vertex_buffer_desc.ByteWidth = 256 * 32 * 3 * sizeof(float); // Same as buf_vbo size in gfx_pc
+    vertex_buffer_desc.ByteWidth = 256 * 64 * 3 * sizeof(float); // Same as buf_vbo size in gfx_pc
     vertex_buffer_desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
     vertex_buffer_desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     vertex_buffer_desc.MiscFlags = 0;
@@ -395,7 +396,7 @@ struct ShaderProgram* GfxRenderingAPIDX11::CreateAndLoadNewShader(uint64_t shade
     size_t len, numFloats;
 
     auto shader = gfx_direct3d_common_build_shader(numFloats, cc_features, false,
-                                                   mCurrentFilterMode == FILTER_THREE_POINT, mSrgbMode);
+                                                   EffectiveFilterMode() == FILTER_THREE_POINT, mSrgbMode);
 
     buf = shader.data();
     len = shader.size();
@@ -436,7 +437,7 @@ struct ShaderProgram* GfxRenderingAPIDX11::CreateAndLoadNewShader(uint64_t shade
 
     // Input Layout
 
-    D3D11_INPUT_ELEMENT_DESC ied[16];
+    D3D11_INPUT_ELEMENT_DESC ied[24];
     uint8_t ied_index = 0;
     ied[ied_index++] = {
         "POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, D3D11_APPEND_ALIGNED_ELEMENT, D3D11_INPUT_PER_VERTEX_DATA, 0
@@ -483,6 +484,14 @@ struct ShaderProgram* GfxRenderingAPIDX11::CreateAndLoadNewShader(uint64_t shade
     for (unsigned int i = 0; i < cc_features.numInputs; i++) {
         DXGI_FORMAT format = cc_features.opt_alpha ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R32G32B32_FLOAT;
         ied[ied_index++] = { "INPUT", i, format, 0, D3D11_APPEND_ALIGNED_ELEMENT, D3D11_INPUT_PER_VERTEX_DATA, 0 };
+    }
+    if (cc_features.opt_modern) {
+        ied[ied_index++] = {
+            "MODERNPOS", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, D3D11_APPEND_ALIGNED_ELEMENT, D3D11_INPUT_PER_VERTEX_DATA, 0
+        };
+        ied[ied_index++] = {
+            "MODERNNRM", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, D3D11_APPEND_ALIGNED_ELEMENT, D3D11_INPUT_PER_VERTEX_DATA, 0
+        };
     }
 
     ThrowIfFailed(mDevice->CreateInputLayout(ied, ied_index, vs->GetBufferPointer(), vs->GetBufferSize(),
@@ -587,13 +596,65 @@ void GfxRenderingAPIDX11::UploadTexture(const uint8_t* rgba32_buf, uint32_t widt
     texture_desc.SampleDesc.Count = 1;
     texture_desc.SampleDesc.Quality = 0;
 
-    D3D11_SUBRESOURCE_DATA resource_data;
-    resource_data.pSysMem = rgba32_buf;
-    resource_data.SysMemPitch = width * 4;
-    resource_data.SysMemSlicePitch = resource_data.SysMemPitch * height;
+    D3D11_SUBRESOURCE_DATA resource_data[16];
+    resource_data[0].pSysMem = rgba32_buf;
+    resource_data[0].SysMemPitch = width * 4;
+    resource_data[0].SysMemSlicePitch = resource_data[0].SysMemPitch * height;
+
+    // Modern renderer: a full mipmap chain (alpha-weighted box filter) for clean minification
+    if (mModernTextureQuality > 0 && (width > 1 || height > 1) && width <= 4096 && height <= 4096) {
+        size_t total = 0;
+        for (uint32_t w = width, h = height;;) {
+            w = w > 1 ? w / 2 : 1;
+            h = h > 1 ? h / 2 : 1;
+            total += (size_t)w * h * 4;
+            if (w == 1 && h == 1) {
+                break;
+            }
+        }
+        mModernMipBuffer.resize(total);
+        const uint8_t* src = rgba32_buf;
+        uint8_t* dst = mModernMipBuffer.data();
+        uint32_t sw = width, sh = height;
+        UINT levels = 1;
+        while ((sw > 1 || sh > 1) && levels < 16) {
+            const uint32_t dw = sw > 1 ? sw / 2 : 1;
+            const uint32_t dh = sh > 1 ? sh / 2 : 1;
+            for (uint32_t y = 0; y < dh; y++) {
+                const uint32_t y0 = std::min(y * 2, sh - 1), y1 = std::min(y * 2 + 1, sh - 1);
+                for (uint32_t x = 0; x < dw; x++) {
+                    const uint32_t x0 = std::min(x * 2, sw - 1), x1 = std::min(x * 2 + 1, sw - 1);
+                    const uint8_t* px[4] = { &src[(y0 * sw + x0) * 4], &src[(y0 * sw + x1) * 4],
+                                             &src[(y1 * sw + x0) * 4], &src[(y1 * sw + x1) * 4] };
+                    uint32_t a = 0, c[3] = { 0, 0, 0 }, cu[3] = { 0, 0, 0 };
+                    for (const uint8_t* q : px) {
+                        a += q[3];
+                        for (int k = 0; k < 3; k++) {
+                            c[k] += q[k] * q[3];
+                            cu[k] += q[k];
+                        }
+                    }
+                    uint8_t* o = &dst[(y * dw + x) * 4];
+                    for (int k = 0; k < 3; k++) {
+                        o[k] = (uint8_t)(a > 0 ? (c[k] + a / 2) / a : (cu[k] + 2) / 4);
+                    }
+                    o[3] = (uint8_t)((a + 2) / 4);
+                }
+            }
+            resource_data[levels].pSysMem = dst;
+            resource_data[levels].SysMemPitch = dw * 4;
+            resource_data[levels].SysMemSlicePitch = dw * dh * 4;
+            levels++;
+            src = dst;
+            dst += (size_t)dw * dh * 4;
+            sw = dw;
+            sh = dh;
+        }
+        texture_desc.MipLevels = levels;
+    }
 
     ThrowIfFailed(
-        mDevice->CreateTexture2D(&texture_desc, &resource_data, texture_data->texture.ReleaseAndGetAddressOf()));
+        mDevice->CreateTexture2D(&texture_desc, resource_data, texture_data->texture.ReleaseAndGetAddressOf()));
 
     // Create shader resource view from texture
 
@@ -605,8 +666,12 @@ void GfxRenderingAPIDX11::SetSamplerParameters(int tile, bool linear_filter, uin
     D3D11_SAMPLER_DESC sampler_desc;
     ZeroMemory(&sampler_desc, sizeof(D3D11_SAMPLER_DESC));
 
-    sampler_desc.Filter = linear_filter && mCurrentFilterMode == FILTER_LINEAR ? D3D11_FILTER_MIN_MAG_MIP_LINEAR
-                                                                               : D3D11_FILTER_MIN_MAG_MIP_POINT;
+    sampler_desc.Filter = linear_filter && EffectiveFilterMode() == FILTER_LINEAR ? D3D11_FILTER_MIN_MAG_MIP_LINEAR
+                                                                                   : D3D11_FILTER_MIN_MAG_MIP_POINT;
+    if (linear_filter && mModernTextureQuality > 0) {
+        sampler_desc.Filter = D3D11_FILTER_ANISOTROPIC;
+        sampler_desc.MaxAnisotropy = 16;
+    }
 
     sampler_desc.AddressU = gfx_cm_to_d3d11(cms);
     sampler_desc.AddressV = gfx_cm_to_d3d11(cmt);
@@ -744,7 +809,7 @@ void GfxRenderingAPIDX11::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, siz
                 mLastResourceViews[i] = mTextures[mCurrentTextureIds[i]].resource_view.Get();
                 mContext->PSSetShaderResources(i, 1, mTextures[mCurrentTextureIds[i]].resource_view.GetAddressOf());
 
-                if (mCurrentFilterMode == FILTER_THREE_POINT) {
+                if (EffectiveFilterMode() == FILTER_THREE_POINT) {
                     mPerDrawCbData.mTextures[i].width = mTextures[mCurrentTextureIds[i]].width;
                     mPerDrawCbData.mTextures[i].height = mTextures[mCurrentTextureIds[i]].height;
                     mPerDrawCbData.mTextures[i].linear_filtering = mTextures[mCurrentTextureIds[i]].linear_filtering;
@@ -1420,6 +1485,7 @@ std::string gfx_direct3d_common_build_shader(size_t& numFloats, const CCFeatures
         { "o_invisible", cc_features.opt_invisible },
         { "o_grayscale", cc_features.opt_grayscale },
         { "o_prim_depth", cc_features.opt_prim_depth },
+        { "o_modern", cc_features.opt_modern },
         { "o_textures", M_ARRAY(cc_features.usedTextures, bool, 2) },
         { "o_masks", M_ARRAY(cc_features.used_masks, bool, 2) },
         { "o_blend", M_ARRAY(cc_features.used_blend, bool, 2) },

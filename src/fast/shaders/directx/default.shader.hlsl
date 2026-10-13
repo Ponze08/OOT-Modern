@@ -46,6 +46,12 @@ float4 grayscale : GRAYSCALE;
         @{update_floats(3)}
     @end
 @end
+@if(o_modern)
+    float3 worldPos : MODERNPOS;
+    @{update_floats(3)}
+    float3 worldNormal : MODERNNRM;
+    @{update_floats(3)}
+@end
 };
 
 @if(o_textures[0]) 
@@ -105,6 +111,85 @@ cbuffer PerPrimDepthCB : register(b2) {
 }
 @end
 
+@if(o_modern)
+// Modern renderer: scene lighting set by the game for the world pass (fast/modern_render.h)
+cbuffer ModernCB : register(b3) {
+    float4 m_sunDir;       // xyz towards the key light, w outdoors
+    float4 m_sunColor;     // rgb, a shadow darkness
+    float4 m_skyColor;
+    float4 m_groundColor;
+    float4 m_eye;          // xyz camera, w time
+    float4 m_lighting;     // x strength, y relief, z specular, w rim
+    float4 m_shadowRow[6]; // world -> shadow atlas (u, v, depth) for the near and far cascade
+    float4 m_shadowParams; // x enabled, y texel (v), z/w normal offset near/far
+}
+
+Texture2D<float> g_shadowMap : register(t6);
+SamplerComparisonState g_shadowSampler : register(s6);
+
+float ModernPcf(float3 s, float2 texel) {
+    float sum = 0.0;
+    [unroll] for (int y = -1; y <= 1; y++) {
+        [unroll] for (int x = -1; x <= 1; x++) {
+            sum += g_shadowMap.SampleCmpLevelZero(g_shadowSampler, s.xy + float2(x, y) * texel, s.z);
+        }
+    }
+    return sum / 9.0;
+}
+
+float ModernShadow(float3 P, float3 faceN) {
+    if (m_shadowParams.x < 0.5) {
+        return 1.0;
+    }
+    float2 texel = float2(m_shadowParams.y * 0.5, m_shadowParams.y);
+    float4 p0 = float4(P + faceN * m_shadowParams.z, 1.0);
+    float3 s0 = float3(dot(m_shadowRow[0], p0), dot(m_shadowRow[1], p0), dot(m_shadowRow[2], p0));
+    float e0 = max(abs(s0.x * 4.0 - 1.0), abs(s0.y * 2.0 - 1.0));
+    float4 p1 = float4(P + faceN * m_shadowParams.w, 1.0);
+    float3 s1 = float3(dot(m_shadowRow[3], p1), dot(m_shadowRow[4], p1), dot(m_shadowRow[5], p1));
+    float e1 = max(abs(s1.x * 4.0 - 3.0), abs(s1.y * 2.0 - 1.0));
+    float farShadow = 1.0;
+    if (e1 < 0.97 && s1.z < 1.0) {
+        farShadow = lerp(ModernPcf(s1, texel), 1.0, smoothstep(0.8, 0.97, e1));
+    }
+    if (e0 < 0.95 && s0.z < 1.0) {
+        return lerp(ModernPcf(s0, texel), farShadow, smoothstep(0.8, 0.95, e0));
+    }
+    return farShadow;
+}
+
+// base: the original colour (texture, vertex colour and combiner). Unlit (pre-lit) geometry gains sun, sky and
+// shadows relative to an average lighting; lit geometry (characters) already has the game's vertex lighting, so
+// only the difference made by shadows and surface relief is applied.
+float3 ModernLight(float3 base, float3 P, float3 N, float3 Nv, float3 faceN, float3 V, bool lit) {
+    float3 L = m_sunDir.xyz;
+    float ndl = dot(N, L);
+    float shadow = lerp(1.0, ModernShadow(P, faceN), m_sunColor.a);
+    float3 sky = lerp(m_groundColor.rgb, m_skyColor.rgb, saturate(N.y * 0.5 + 0.5));
+    float3 sun = m_sunColor.rgb;
+    float3 lightNow = sky + sun * saturate(ndl) * shadow;
+    float3 reference;
+    if (lit) {
+        reference = lerp(m_groundColor.rgb, m_skyColor.rgb, saturate(Nv.y * 0.5 + 0.5)) + sun * saturate(dot(Nv, L));
+    } else {
+        reference = (m_skyColor.rgb + m_groundColor.rgb) * 0.5 + sun * 0.55;
+    }
+    float3 ratio = lightNow / max(reference, 0.04);
+    float3 c = base * lerp(float3(1.0, 1.0, 1.0), ratio, m_lighting.x);
+
+    float3 H = normalize(L + V);
+    float spec = pow(saturate(dot(N, H)), 40.0) * saturate(ndl * 3.0) * shadow;
+    float fres = pow(1.0 - saturate(dot(N, V)), 5.0);
+    c += sun * spec * m_lighting.z * (0.25 + 0.75 * fres) * (0.4 + dot(base, float3(0.3, 0.4, 0.3)));
+    if (lit) {
+        c += sky * fres * m_lighting.w * (0.4 + 0.6 * shadow);
+    }
+    // Soft shoulder instead of clipping bright surfaces
+    c = c < 0.8 ? c : 0.8 + 0.2 * (1.0 - exp(-(c - 0.8) * 5.0));
+    return c;
+}
+@end
+
 PSInput VSMain(
     float4 position : POSITION
 @for(i in 0..2)
@@ -133,6 +218,10 @@ PSInput VSMain(
     @else
         , float3 input@{i + 1} : INPUT@{i}
     @end
+@end
+@if(o_modern)
+    , float3 worldPos : MODERNPOS
+    , float3 worldNormal : MODERNNRM
 @end
 ) {
     PSInput result;
@@ -166,6 +255,11 @@ PSInput VSMain(
         @else
             result.input@{i + 1} = float4(input@{i + 1}, 1.0);
         @end
+    @end
+
+    @if(o_modern)
+        result.worldPos = worldPos;
+        result.worldNormal = worldNormal;
     @end
 
     return result;
@@ -304,6 +398,50 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
 
     texel = WRAP(texel, -0.51, 1.51);
     texel = clamp(texel, 0.0, 1.0);
+
+    @if(o_modern)
+    {
+        float3 mP = input.worldPos;
+        float3 mDpdx = ddx(mP);
+        float3 mDpdy = ddy(mP);
+        float3 mV = normalize(m_eye.xyz - mP);
+        float3 mFaceN = cross(mDpdy, mDpdx);
+        float mFaceLen = length(mFaceN);
+        mFaceN = mFaceLen > 1e-10 ? mFaceN / mFaceLen : mV;
+        mFaceN = dot(mFaceN, mV) < 0.0 ? -mFaceN : mFaceN;
+        float mVnLen = length(input.worldNormal);
+        bool mLit = mVnLen > 0.5;
+        float3 mNv = mLit ? input.worldNormal / mVnLen : mFaceN;
+        mNv = (mLit && dot(mNv, mV) < -0.2) ? -mNv : mNv;
+        float3 mN = mNv;
+        @if(o_textures[0])
+        {
+            // Surface relief from the texture's luminance used as a height map (no tangents needed)
+            uint mTw, mTh;
+            g_texture0.GetDimensions(mTw, mTh);
+            float2 mTs = float2(mTw, mTh);
+            float2 mTx = 1.0 / mTs;
+            float2 mUv = tc0;
+            const float3 kLuma = float3(0.299, 0.587, 0.114);
+            float mHl = dot(g_texture0.Sample(g_sampler0, mUv - float2(mTx.x, 0.0)).rgb, kLuma);
+            float mHr = dot(g_texture0.Sample(g_sampler0, mUv + float2(mTx.x, 0.0)).rgb, kLuma);
+            float mHd = dot(g_texture0.Sample(g_sampler0, mUv - float2(0.0, mTx.y)).rgb, kLuma);
+            float mHu = dot(g_texture0.Sample(g_sampler0, mUv + float2(0.0, mTx.y)).rgb, kLuma);
+            float2 mDhDuv = float2(mHr - mHl, mHu - mHd) * 0.5 * mTs;
+            float mDhdx = dot(mDhDuv, ddx(mUv));
+            float mDhdy = dot(mDhDuv, ddy(mUv));
+            float3 mR1 = cross(mDpdy, mN);
+            float3 mR2 = cross(mN, mDpdx);
+            float mDet = dot(mDpdx, mR1);
+            float3 mGrad = sign(mDet) * (mDhdx * mR1 + mDhdy * mR2);
+            float3 mBumped = abs(mDet) * mN - m_lighting.y * mGrad;
+            float mBumpedLen = length(mBumped);
+            mN = mBumpedLen > 1e-10 ? mBumped / mBumpedLen : mN;
+        }
+        @end
+        texel.rgb = ModernLight(texel.rgb, mP, mN, mNv, mFaceN, mV, mLit);
+    }
+    @end
     // TODO discard if alpha is 0?
     @if(o_fog)
         @if(o_alpha)

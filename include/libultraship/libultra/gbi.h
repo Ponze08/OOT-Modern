@@ -197,6 +197,7 @@
 #define G_SETTILESIZE_INTERP 0x45
 #define G_SETTARGETINTERPINDEX 0x46
 #define G_SETTILESIZE_LERP 0x4a
+#define G_MODERN 0x4b
 
 /*
  * The following commands are the "generated" RDP commands; the user
@@ -2853,6 +2854,23 @@ typedef union Gfx {
         Gfx* _g0 = (Gfx*)(pkt);                       \
                                                       \
         _g0->words.w0 = _SHIFTL(G_POP_SHADER, 24, 8); \
+    }
+
+// Modern renderer world pass (see fast/modern_render.h). params must stay valid until the frame is rendered.
+#define gSPModernWorldBegin(pkt, params)                               \
+    {                                                                  \
+        Gfx* _g = (Gfx*)(pkt);                                         \
+                                                                       \
+        _g->words.w0 = _SHIFTL(G_MODERN, 24, 8) | _SHIFTL(1, 0, 8);    \
+        _g->words.w1 = (uintptr_t)(params);                            \
+    }
+
+#define gSPModernWorldEnd(pkt)                                         \
+    {                                                                  \
+        Gfx* _g = (Gfx*)(pkt);                                         \
+                                                                       \
+        _g->words.w0 = _SHIFTL(G_MODERN, 24, 8) | _SHIFTL(2, 0, 8);    \
+        _g->words.w1 = 0;                                              \
     }
 
 #define gSPExtraGeometryMode(pkt, c, s)                                                 \

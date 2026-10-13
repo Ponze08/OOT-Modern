@@ -119,6 +119,12 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     void SetSrgbMode() override;
     ImTextureID GetTextureById(int id) override;
 
+    // Modern renderer (gfx_direct3d11_modern.cpp)
+    bool ModernSupported() override;
+    void ModernBeginWorld(const ModernSceneParams& params, const float* casters, size_t numCasters) override;
+    void ModernEndWorld(const ModernSceneParams& params, const ModernViewInfo& view) override;
+    bool ModernSetTextureQuality(int quality) override;
+
     PFN_D3D11_CREATE_DEVICE mDX11CreateDevice;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> mContext;
     Microsoft::WRL::ComPtr<ID3D11Device> mDevice;
@@ -190,6 +196,60 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> mReadbackStaging;
     uint32_t mReadbackStagingW = 0;
     uint32_t mReadbackStagingH = 0;
+
+    // Modern renderer
+    struct ModernTarget {
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+        Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
+        Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+        uint32_t width = 0;
+        uint32_t height = 0;
+    };
+    bool ModernInit();
+    Microsoft::WRL::ComPtr<ID3DBlob> ModernCompile(const char* source, const char* entry, const char* target,
+                                                   bool msaa);
+    void ModernEnsureTarget(ModernTarget& target, uint32_t width, uint32_t height, DXGI_FORMAT format);
+    void ModernUpdateBuffer(ID3D11Buffer* buffer, const void* data, size_t size);
+    void ModernResetStateCache();
+    void ModernRestoreTarget();
+    void ModernFullscreenPass(ID3D11PixelShader* ps, ModernTarget* target, ID3D11BlendState* blend);
+    FilteringMode EffectiveFilterMode() const;
+
+    bool mModernInitDone = false;
+    bool mModernReady = false;
+    int mModernTextureQuality = 0;
+    std::vector<uint8_t> mModernMipBuffer;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> mModernWorldCb;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> mModernShadowCb;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> mModernPostCb;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> mModernPassCb;
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> mModernShadowTex;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilView> mModernShadowDsv;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> mModernShadowSrv;
+    uint32_t mModernShadowSize = 0;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> mModernShadowVb;
+    size_t mModernShadowVbVertices = 0;
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> mModernShadowVs;
+    Microsoft::WRL::ComPtr<ID3D11InputLayout> mModernShadowLayout;
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> mModernFullscreenVs;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernAoPs[2];
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernAoBlurPs;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernPrefilterPs;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernDownPs;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernUpPs;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernCompositePs[2];
+    Microsoft::WRL::ComPtr<ID3D11RasterizerState> mModernShadowRs;
+    Microsoft::WRL::ComPtr<ID3D11RasterizerState> mModernPostRs;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> mModernShadowDss;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> mModernPostDss;
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> mModernShadowSampler;
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> mModernLinearClamp;
+    Microsoft::WRL::ComPtr<ID3D11SamplerState> mModernPointClamp;
+    Microsoft::WRL::ComPtr<ID3D11BlendState> mModernBlendOpaque;
+    Microsoft::WRL::ComPtr<ID3D11BlendState> mModernBlendAdd;
+    ModernTarget mModernScene;
+    ModernTarget mModernAo[2];
+    ModernTarget mModernBloom[5];
 };
 
 std::string gfx_direct3d_common_build_shader(size_t& numFloats, const CCFeatures& cc_features,

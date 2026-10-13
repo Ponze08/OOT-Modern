@@ -116,7 +116,7 @@ constexpr size_t MAX_TRI_BUFFER = 256;
 Interpreter::Interpreter() {
     mRsp = new RSP();
     mRdp = new RDP();
-    mBufVbo = new float[MAX_TRI_BUFFER * (32 * 3)];
+    mBufVbo = new float[MAX_TRI_BUFFER * (64 * 3)];
 }
 
 Interpreter::~Interpreter() {
@@ -1596,6 +1596,25 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
         float w = v->ob[0] * mRsp->MP_matrix[0][3] + v->ob[1] * mRsp->MP_matrix[1][3] +
                   v->ob[2] * mRsp->MP_matrix[2][3] + mRsp->MP_matrix[3][3];
 
+        if (mModernWorld) {
+            const float(*mv)[4] = mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1];
+            d->wx = v->ob[0] * mv[0][0] + v->ob[1] * mv[1][0] + v->ob[2] * mv[2][0] + mv[3][0];
+            d->wy = v->ob[0] * mv[0][1] + v->ob[1] * mv[1][1] + v->ob[2] * mv[2][1] + mv[3][1];
+            d->wz = v->ob[0] * mv[0][2] + v->ob[1] * mv[1][2] + v->ob[2] * mv[2][2] + mv[3][2];
+            d->nx = d->ny = d->nz = 0.0f;
+            if (mRsp->geometry_mode & G_LIGHTING) {
+                float nx = vn->n[0] * mv[0][0] + vn->n[1] * mv[1][0] + vn->n[2] * mv[2][0];
+                float ny = vn->n[0] * mv[0][1] + vn->n[1] * mv[1][1] + vn->n[2] * mv[2][1];
+                float nz = vn->n[0] * mv[0][2] + vn->n[1] * mv[1][2] + vn->n[2] * mv[2][2];
+                float len = sqrtf(nx * nx + ny * ny + nz * nz);
+                if (len > 0.0001f) {
+                    d->nx = nx / len;
+                    d->ny = ny / len;
+                    d->nz = nz / len;
+                }
+            }
+        }
+
         float world_pos[3] = { 0.0 };
         if (mRsp->geometry_mode & G_LIGHTING_POSITIONAL) {
             float(*mtx)[4] = mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1];
@@ -1784,6 +1803,25 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
 
     // if (rand()%2) return;
 
+    // Modern renderer: opaque, depth-writing world triangles cast sun shadows, including those outside the view
+    if (mModernWorld && !is_rect && !mFbActive) {
+        const uint32_t ol = mRdp->other_mode_l;
+        const bool depthWrite = (mRsp->geometry_mode & G_ZBUFFER) == G_ZBUFFER && (ol & Z_CMP) == Z_CMP &&
+                                (ol & Z_UPD) == Z_UPD && (ol & ZMODE_DEC) != ZMODE_DEC && (ol & G_ZS_PRIM) == 0;
+        const bool blended = ((ol & (3 << 20)) == (G_BL_CLR_MEM << 20) && (ol & (3 << 16)) == (G_BL_1MA << 16)) ||
+                             ((ol & (3 << 22)) == (G_BL_CLR_MEM << 22) && (ol & (3 << 18)) == (G_BL_1MA << 18));
+        const bool cutout = (ol & CVG_X_ALPHA) == CVG_X_ALPHA;
+        const bool perspective =
+            mRsp->P_matrix[0][3] != 0.0f || mRsp->P_matrix[1][3] != 0.0f || mRsp->P_matrix[2][3] != 0.0f;
+        if (depthWrite && !blended && !cutout && perspective) {
+            for (int i = 0; i < 3; i++) {
+                mModernCasters.push_back(v_arr[i]->wx);
+                mModernCasters.push_back(v_arr[i]->wy);
+                mModernCasters.push_back(v_arr[i]->wz);
+            }
+        }
+    }
+
     if (v1->clip_rej & v2->clip_rej & v3->clip_rej) {
         // The whole triangle lies outside the visible area
         return;
@@ -1919,7 +1957,15 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     if (!mShaderStack.empty()) {
         cc_options |= (mShaderStack.top() << SHADER_ID_SHIFT);
     } else {
-        cc_options |= -1 << SHADER_ID_SHIFT;
+        // Only the 16-bit id field: the bits above it carry SHADER_OPT_MODERN
+        cc_options |= (uint64_t)0xFFFF << SHADER_ID_SHIFT;
+    }
+
+    // Modern renderer: perspective, depth-tested world geometry gets per-pixel lighting and casts sun shadows
+    const bool modern = mModernWorld && depth_test && !is_rect && !invisible && !use_prim_depth && !mFbActive &&
+                        (mRsp->P_matrix[0][3] != 0.0f || mRsp->P_matrix[1][3] != 0.0f || mRsp->P_matrix[2][3] != 0.0f);
+    if (modern) {
+        cc_options |= SHADER_OPT_MODERN;
     }
 
     if (mRdp->loaded_texture[0].masked) {
@@ -2089,6 +2135,16 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     mRapi->ShaderGetInfo(prg, &numInputs, usedTextures);
 
     struct GfxClipParameters clip_parameters = mRapi->GetClipParameters();
+
+    if (modern && !mModernView.valid) {
+        memcpy(mModernView.viewProj, mRsp->P_matrix, sizeof(mModernView.viewProj));
+        mModernView.aspectScale = AdjXForAspectRatio(1.0f);
+        mModernView.viewport[0] = mRenderingState.viewport.x;
+        mModernView.viewport[1] = mRenderingState.viewport.y;
+        mModernView.viewport[2] = (int)mRenderingState.viewport.width;
+        mModernView.viewport[3] = (int)mRenderingState.viewport.height;
+        mModernView.valid = true;
+    }
 
     for (int i = 0; i < 3; i++) {
         float z = v_arr[i]->z, w = v_arr[i]->w;
@@ -2261,6 +2317,15 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
                     }
                 }
             }
+        }
+
+        if (modern) {
+            mBufVbo[mBufVboLen++] = v_arr[i]->wx;
+            mBufVbo[mBufVboLen++] = v_arr[i]->wy;
+            mBufVbo[mBufVboLen++] = v_arr[i]->wz;
+            mBufVbo[mBufVboLen++] = v_arr[i]->nx;
+            mBufVbo[mBufVboLen++] = v_arr[i]->ny;
+            mBufVbo[mBufVboLen++] = v_arr[i]->nz;
         }
 
         // struct RGBA *color = &v_arr[i]->color;
@@ -4235,6 +4300,23 @@ bool gfx_set_timg_fb_handler_custom(F3DGfx** cmd0) {
     return false;
 }
 
+bool gfx_modern_handler_custom(F3DGfx** cmd0) {
+    Interpreter* gfx = mInstance.lock().get();
+    F3DGfx* cmd = *cmd0;
+
+    switch (C0(0, 8)) {
+        case MODERN_WORLD_BEGIN:
+            gfx->ModernWorldBegin((const ModernSceneParams*)cmd->words.w1);
+            break;
+        case MODERN_WORLD_END:
+            gfx->ModernWorldEnd();
+            break;
+        default:
+            break;
+    }
+    return false;
+}
+
 bool gfx_set_grayscale_handler_custom(F3DGfx** cmd0) {
     Interpreter* gfx = mInstance.lock().get();
     F3DGfx* cmd = *cmd0;
@@ -4722,6 +4804,7 @@ static constexpr UcodeHandler otrHandlers = {
     { OTR_G_MOVEMEM_HASH, { "OTR_G_MOVEMEM_HASH", gfx_movemem_handler_otr } },      // OTR_G_MOVEMEM_HASH
     { OTR_G_PUSH_SHADER, { "G_PUSH_SHADER", gfx_push_shader } },
     { OTR_G_POP_SHADER, { "G_POP_SHADER", gfx_pop_shader } },
+    { OTR_G_MODERN, { "G_MODERN", gfx_modern_handler_custom } }, // G_MODERN (0x4b)
     { RDP_G_LOADBLOCK_WIDE, { "G_LOADBLOCK_WIDE", gfx_load_block_wide_handler_rdp } }, // RDP_G_LOADBLOCK_WIDE (-15)
     { RDP_G_VTX_WIDE, { "G_VTX_WIDE", gfx_vtx_handler_f3dex2 } },                      // RDP_G_VTX_WIDE (-16)
     { RDP_G_TRI1_WIDE, { "G_TRI1_WIDE", gfx_tri1_handler_f3dex2 } },                   // RDP_G_TRI1_WIDE (-17)
@@ -4940,6 +5023,38 @@ void Interpreter::SpReset() {
     mRsp->lookat[1].dir[2] = 0;
     CalculateNormalDir(&mRsp->lookat[0], mRsp->current_lookat_coeffs[0]);
     CalculateNormalDir(&mRsp->lookat[1], mRsp->current_lookat_coeffs[1]);
+}
+
+void Interpreter::ModernInvalidateState() {
+    // The backend drew its own passes: make the next triangle re-apply viewport and scissor
+    mRdp->viewport_or_scissor_changed = true;
+    mRenderingState.viewport = {};
+    mRenderingState.scissor = {};
+}
+
+void Interpreter::ModernWorldBegin(const ModernSceneParams* params) {
+    Flush();
+    if (params == nullptr || mFbActive || !mRapi->ModernSupported()) {
+        return;
+    }
+    mModernParams = *params;
+    mModernWorld = true;
+    mModernView.valid = false;
+    // Shadows come from the previous pass's geometry: one frame of latency instead of a second display list pass
+    std::swap(mModernCasters, mModernCastersPrev);
+    mModernCasters.clear();
+    mRapi->ModernBeginWorld(mModernParams, mModernCastersPrev.data(), mModernCastersPrev.size() / 9);
+    ModernInvalidateState();
+}
+
+void Interpreter::ModernWorldEnd() {
+    Flush();
+    if (!mModernWorld) {
+        return;
+    }
+    mModernWorld = false;
+    mRapi->ModernEndWorld(mModernParams, mModernView);
+    ModernInvalidateState();
 }
 
 void Interpreter::RegisterFbTexture(const void* cpuAddr, int fbId) {
@@ -5168,6 +5283,8 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
     }
 
     Flush();
+    // A world pass the display list did not close (e.g. a skipped frame) ends without post-processing
+    mModernWorld = false;
     mGfxFrameBuffer = 0;
     currentDir = std::stack<std::string>();
 
@@ -5410,6 +5527,7 @@ void gfx_cc_get_features(uint64_t shader_id0, uint64_t shader_id1, struct CCFeat
     cc_features->opt_invisible = (shader_id1 & SHADER_OPT(INVISIBLE)) != 0;
     cc_features->opt_grayscale = (shader_id1 & SHADER_OPT(GRAYSCALE)) != 0;
     cc_features->opt_prim_depth = (shader_id1 & SHADER_OPT(PRIM_DEPTH)) != 0;
+    cc_features->opt_modern = (shader_id1 & SHADER_OPT_MODERN) != 0;
 
     cc_features->clamp[0][0] = shader_id1 & SHADER_OPT(TEXEL0_CLAMP_S);
     cc_features->clamp[0][1] = shader_id1 & SHADER_OPT(TEXEL0_CLAMP_T);
@@ -5491,6 +5609,22 @@ extern "C" void gfx_shader_cache_clear() {
     instance->mPrevCombiner = Fast::mInstance.lock().get()->mColorCombinerPool.end();
     instance->mRenderingState.mShaderProgram = nullptr;
     instance->mRapi->ClearShaderCache();
+}
+
+extern "C" void gfx_modern_set_texture_quality(int quality) {
+    auto gfx = Fast::mInstance.lock();
+    if (gfx == nullptr || gfx->mRapi == nullptr) {
+        return;
+    }
+    if (gfx->mRapi->ModernSetTextureQuality(quality)) {
+        gfx_texture_cache_clear();
+        gfx_shader_cache_clear();
+    }
+}
+
+extern "C" bool gfx_modern_supported(void) {
+    auto gfx = Fast::mInstance.lock();
+    return gfx != nullptr && gfx->mRapi != nullptr && gfx->mRapi->ModernSupported();
 }
 
 extern "C" void gfx_register_fb_texture(const void* cpuAddr, int fbId) {

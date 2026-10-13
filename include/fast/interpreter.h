@@ -17,6 +17,7 @@
 #include "fast/ucodehandlers.h"
 #include "backends/gfx_rendering_api.h"
 #include "fast/debug/GfxDebugger.h"
+#include "fast/modern_render.h"
 
 #include "fast/resource/type/Texture.h"
 #include "ship/resource/Resource.h"
@@ -85,6 +86,8 @@ enum class ShaderOpts {
 };
 
 #define SHADER_OPT(opt) ((uint64_t)(1 << static_cast<int>(ShaderOpts::opt)))
+// Modern renderer world geometry (above the 16-bit shader id that starts at bit 17).
+constexpr uint64_t SHADER_OPT_MODERN = (uint64_t)1 << 40;
 #endif
 
 struct ColorCombinerKey {
@@ -113,6 +116,7 @@ struct CCFeatures {
     bool opt_invisible;
     bool opt_grayscale;
     bool opt_prim_depth;
+    bool opt_modern;
     bool usedTextures[2];
     bool used_masks[2];
     bool used_blend[2];
@@ -219,6 +223,9 @@ struct LoadedVertex {
     float u, v;
     struct RGBA color;
     uint8_t clip_rej;
+    // Modern renderer: world position and normal (zero when the vertex carries a colour instead of a normal)
+    float wx, wy, wz;
+    float nx, ny, nz;
 };
 
 struct RawTexMetadata {
@@ -560,6 +567,17 @@ class Interpreter {
     // 0 = previous tick, 1 = current tick. Set by the port before each
     // DrawAndRunGraphicsCommands call, like mInterpolationIndex.
     float mInterpolationT = 1.0f;
+
+    // Modern renderer (fast/modern_render.h)
+    void ModernWorldBegin(const ModernSceneParams* params);
+    void ModernWorldEnd();
+    void ModernInvalidateState();
+    bool mModernWorld = false;
+    ModernSceneParams mModernParams{};
+    ModernViewInfo mModernView{};
+    // World-space triangles (9 floats each) that cast sun shadows; the previous pass's list draws the shadow map
+    std::vector<float> mModernCasters;
+    std::vector<float> mModernCastersPrev;
 };
 
 void gfx_set_target_ucode(UcodeHandlers ucode);

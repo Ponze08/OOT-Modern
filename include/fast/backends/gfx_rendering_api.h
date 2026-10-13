@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <set>
 #include "imconfig.h"
+#include "fast/modern_render.h"
 
 namespace Fast {
 struct ShaderProgram;
@@ -79,6 +80,21 @@ class GfxRenderingAPI {
     virtual void SetSrgbMode() = 0;
     virtual ImTextureID GetTextureById(int id) = 0;
     virtual void SetCurrentPrimDepth(float depth) = 0;
+
+    // Modern renderer (fast/modern_render.h). Backends without it keep the defaults and the world pass is ignored.
+    virtual bool ModernSupported() {
+        return false;
+    }
+    // Draws the sun shadow map from the casters (9 floats per triangle) and binds the lighting state.
+    virtual void ModernBeginWorld(const ModernSceneParams& params, const float* casters, size_t numCasters) {
+    }
+    // Applies the screen-space effects to the current render target.
+    virtual void ModernEndWorld(const ModernSceneParams& params, const ModernViewInfo& view) {
+    }
+    // Returns true when the value changed (texture and shader caches must then be rebuilt).
+    virtual bool ModernSetTextureQuality(int quality) {
+        return false;
+    }
 
   protected:
     int8_t mCurrentDepthTest = 0;
