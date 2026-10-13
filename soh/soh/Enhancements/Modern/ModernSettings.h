@@ -33,6 +33,8 @@
 #define CVAR_MODERN_RENDER_AO CVAR_MODERN("Render.AO")
 #define CVAR_MODERN_RENDER_RELIEF CVAR_MODERN("Render.Relief")
 #define CVAR_MODERN_RENDER_TEXTURES CVAR_MODERN("Render.Textures")
+#define CVAR_MODERN_RENDER_GRASS CVAR_MODERN("Render.Grass")
+#define CVAR_MODERN_RENDER_SKY CVAR_MODERN("Render.Sky")
 
 namespace Modern {
 
@@ -53,7 +55,7 @@ constexpr float kUiScaleDefault = 1.0f;
 constexpr float kPanelOpacityDefault = 0.6f;
 
 // Every CVar owned by OOT Modern, used by "restore defaults" and ShipInit update paths.
-constexpr std::array<const char*, 22> kAllCVars = {
+constexpr std::array<const char*, 24> kAllCVars = {
     CVAR_MODERN_MODE,          CVAR_MODERN_UI_SCALE,          CVAR_MODERN_REDUCED_MOTION,
     CVAR_MODERN_LANGUAGE,      CVAR_MODERN_HUD_HEARTS,        CVAR_MODERN_HUD_MAGIC,
     CVAR_MODERN_HUD_COUNTERS,  CVAR_MODERN_HUD_ACTION_PROMPTS, CVAR_MODERN_HUD_SHOW_VALUES,
@@ -61,6 +63,7 @@ constexpr std::array<const char*, 22> kAllCVars = {
     CVAR_MODERN_FRONTEND_FILESELECT, CVAR_MODERN_FRONTEND_PAUSE, CVAR_MODERN_FRONTEND_DIALOGUE,
     CVAR_MODERN_FRONTEND_PLACE_NAMES, CVAR_MODERN_FX_LEVEL, CVAR_MODERN_RENDER_LIGHTING,
     CVAR_MODERN_RENDER_SHADOWS, CVAR_MODERN_RENDER_AO, CVAR_MODERN_RENDER_RELIEF, CVAR_MODERN_RENDER_TEXTURES,
+    CVAR_MODERN_RENDER_GRASS,  CVAR_MODERN_RENDER_SKY,
 };
 
 UiMode GetUiMode();

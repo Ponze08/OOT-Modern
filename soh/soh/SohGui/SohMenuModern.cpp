@@ -180,6 +180,28 @@ void SohMenu::AddMenuModern() {
         .RaceDisable(false)
         .PreFunc(LocalizedRender(Str::RenderRelief, Str::RenderReliefTooltip, true))
         .Options(CheckboxOptions().DefaultValue(true));
+    AddWidget(path, "Grass", WIDGET_CVAR_COMBOBOX)
+        .CVar(CVAR_MODERN_RENDER_GRASS)
+        .RaceDisable(false)
+        .PreFunc([](WidgetInfo& info) {
+            LocalizedRender(Str::RenderGrass, Str::RenderGrassTooltip, true)(info);
+            auto options = std::static_pointer_cast<ComboboxOptions>(info.options);
+            options->comboMap = {
+                { 0, Tr(Str::GraphicsEffectsOff) },
+                { 1, Tr(Str::RenderGrassNormal) },
+                { 2, Tr(Str::RenderGrassDense) },
+            };
+        })
+        .Options(ComboboxOptions()
+                     .ComboMap({ { 0, "Off" }, { 1, "Normal" }, { 2, "Dense" } })
+                     .DefaultIndex(1)
+                     .LabelPosition(LabelPositions::Far)
+                     .ComponentAlignment(ComponentAlignments::Right));
+    AddWidget(path, "Dynamic Sky", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_RENDER_SKY)
+        .RaceDisable(false)
+        .PreFunc(LocalizedRender(Str::RenderSky, Str::RenderSkyTooltip, true))
+        .Options(CheckboxOptions().DefaultValue(true));
     AddWidget(path, "Sharp Textures", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_MODERN_RENDER_TEXTURES)
         .RaceDisable(false)

@@ -24,6 +24,12 @@
 #include "Enhancements/gameconsole.h"
 #ifdef _WIN32
 #include <Windows.h>
+// OOT Modern: on laptops with two GPUs, ask the NVIDIA/AMD drivers to run the game on the discrete GPU (the
+// Windows graphics settings can still override it per application)
+extern "C" {
+__declspec(dllexport) DWORD NvOptimusEnablement = 0x00000001;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
 #else
 #include <time.h>
 #endif

@@ -1453,7 +1453,8 @@ void Play_Draw(PlayState* play) {
         }
 
         if ((HREG(80) != 10) || (HREG(83) != 0)) {
-            if (play->skyboxId && (play->skyboxId != SKYBOX_UNSET_1D) && !play->envCtx.skyboxDisabled) {
+            if (play->skyboxId && (play->skyboxId != SKYBOX_UNSET_1D) && !play->envCtx.skyboxDisabled &&
+                GameInteractor_Should(VB_DRAW_SKYBOX, true, play)) {
                 if ((play->skyboxId == SKYBOX_NORMAL_SKY) || (play->skyboxId == SKYBOX_CUTSCENE_MAP)) {
                     Environment_UpdateSkybox(play, play->skyboxId, &play->envCtx, &play->skyboxCtx);
                     SkyboxDraw_Draw(&play->skyboxCtx, gfxCtx, play->skyboxId, play->envCtx.skyboxBlend,
@@ -1466,7 +1467,7 @@ void Play_Draw(PlayState* play) {
         }
 
         if ((HREG(80) != 10) || (HREG(90) & 2)) {
-            if (!play->envCtx.sunMoonDisabled) {
+            if (GameInteractor_Should(VB_DRAW_SUN_AND_MOON, !play->envCtx.sunMoonDisabled, play)) {
                 Environment_DrawSunAndMoon(play);
             }
         }

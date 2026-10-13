@@ -2775,6 +2775,25 @@ typedef enum {
     // ```c
     // true
     // ```
+    // Update and drawing of the skybox before the world in `Play_Draw` (the skybox with the `unk_140` flag drawn
+    // after the rooms is not included). Only visual.
+    // #### `args`
+    // - `*PlayState`
+    VB_DRAW_SKYBOX,
+
+    // #### `result`
+    // ```c
+    // !play->envCtx.sunMoonDisabled
+    // ```
+    // Drawing of the sun and moon in `Play_Draw` (the lens flare is separate). Only visual.
+    // #### `args`
+    // - `*PlayState`
+    VB_DRAW_SUN_AND_MOON,
+
+    // #### `result`
+    // ```c
+    // true
+    // ```
     // Background of a message box (Message_DrawTextBox). A handler that returns false may append its own
     // background to the display list through the `Gfx**`; the text is drawn on top afterwards.
     // #### `args`

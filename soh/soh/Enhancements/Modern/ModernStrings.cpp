@@ -103,12 +103,13 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
     { "Graphics Profile", "Profilo grafico" },
     { "Applies a set of visual options: frame interpolation, anti-aliasing, level of detail, culling, 3D drops,\n"
       "animated pause Link and the modern renderer (lighting, sun shadows, ambient occlusion, surface relief,\n"
-      "sharp textures, visual effects). Gameplay is not affected.\n"
+      "grass, dynamic sky, sharp textures, visual effects). Gameplay is not affected.\n"
       "Original restores the values you had before the first profile. Single options stay editable here and in\n"
       "Settings > Graphics and Enhancements > Graphics.",
       "Applica un gruppo di opzioni visive: interpolazione dei fotogrammi, antialiasing, livello di dettaglio,\n"
       "culling, oggetti 3D, Link animato nella pausa e il renderer moderno (illuminazione, ombre del sole,\n"
-      "occlusione ambientale, rilievo, texture nitide, effetti visivi). Il gameplay non cambia.\n"
+      "occlusione ambientale, rilievo, erba, cielo dinamico, texture nitide, effetti visivi). Il gameplay non\n"
+      "cambia.\n"
       "Originale ripristina i valori che avevi prima del primo profilo. Le singole opzioni restano modificabili\n"
       "qui e in Settings > Graphics ed Enhancements > Graphics." },
     { "Original", "Originale" },
@@ -149,6 +150,18 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
     { "Not available with the current renderer (use Direct3D 11 in Settings > Graphics).",
       "Non disponibile con il renderer attuale (usa Direct3D 11 in Settings > Graphics)." },
     { "Available with Modern Lighting.", "Disponibile con l'illuminazione moderna." },
+    { "Grass", "Erba" },
+    { "Blades of grass that sway in the wind and bend around Link, on every grass surface of the original\n"
+      "scenes. They take the colour, light and shadows of the ground under them. Purely visual.",
+      "Fili d'erba che ondeggiano al vento e si piegano al passaggio di Link, su tutte le superfici erbose delle\n"
+      "scene originali. Prendono colore, luce e ombre del terreno sottostante. Solo grafica." },
+    { "Normal", "Normale" },
+    { "Dense", "Fitta" },
+    { "Dynamic Sky", "Cielo dinamico" },
+    { "A new sky outdoors with drifting clouds, sun glow, sunsets, moon and stars, following the game's time\n"
+      "of day and weather. The horizon uses the scene's fog colour.",
+      "Un nuovo cielo all'aperto con nuvole in movimento, bagliore del sole, tramonti, luna e stelle, che segue\n"
+      "l'ora del giorno e il meteo del gioco. L'orizzonte usa il colore della nebbia della scena." },
     { "Screens", "Schermate" },
     { "Modern Start and Title Screen", "Avvio e titolo moderni" },
     { "Skips the boot logos, shows the OOT Modern splash and a new start prompt on the title screen.\n"

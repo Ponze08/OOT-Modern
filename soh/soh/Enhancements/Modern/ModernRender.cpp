@@ -1,13 +1,17 @@
 // Modern renderer, game side: every frame the 3D world is drawn, the scene's own lighting (the key directional
 // light of the environment, its ambient and fog colours, the camera) is handed to libultraship at the start of
 // the world display lists, and the world pass is closed at the end of them, before the HUD, menus and text.
+// The walkable ground of the scene (from its collision, with the grass surfaces marked) is sent once per scene for
+// the procedural grass. Nothing here changes game state.
 
 #include "ModernRender.h"
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 #include <fast/modern_render.h>
 #include <libultraship/bridge/consolevariablebridge.h>
+#include <spdlog/spdlog.h>
 
 #include "ModernSettings.h"
 #include "soh/Enhancements/game-interactor/GameInteractor.h"
@@ -19,18 +23,78 @@ extern "C" {
 #include "variables.h"
 extern PlayState* gPlayState;
 void* Graph_Alloc(GraphicsContext* gfxCtx, size_t size);
+u16 SurfaceType_GetSfx(CollisionContext* colCtx, CollisionPoly* poly, s32 bgId);
 }
 
 namespace Modern::Render {
 
 namespace {
 
+// Floor sound types of grass surfaces (SurfaceType sfx: 6 tall grass, 8 grass)
+constexpr u16 kSfxTallGrass = 6;
+constexpr u16 kSfxGrass = 8;
+
 bool sOn = false;
 bool sWorldOpen = false;
 bool sRealShadows = false; // this frame casts real sun shadows: the original round shadows are hidden
+bool sProceduralSky = false; // this frame draws the procedural sky: the original skybox, sun and moon are hidden
+const CollisionHeader* sGroundHeader = nullptr; // ground last sent (scenes can reuse the same address)
+s16 sGroundScene = -1;
+u16 sGroundPolys = 0;
 
 float Channel(u8 value, float scale) {
     return std::min(value / 255.0f * scale, 1.5f);
+}
+
+void Normalize(float v[3]) {
+    const float len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (len > 1e-5f) {
+        v[0] /= len;
+        v[1] /= len;
+        v[2] /= len;
+    }
+}
+
+// Ground of the scene for the procedural grass: floor triangles of the static collision, grass ones marked
+void UploadGround(PlayState* play) {
+    const CollisionHeader* header = play->colCtx.colHeader;
+    const u16 polys = header != nullptr ? header->numPolygons : 0;
+    if (header == sGroundHeader && play->sceneNum == sGroundScene && polys == sGroundPolys) {
+        return;
+    }
+    sGroundHeader = header;
+    sGroundScene = play->sceneNum;
+    sGroundPolys = polys;
+    std::vector<float> data;
+    if (header != nullptr && header->polyList != nullptr && header->vtxList != nullptr) {
+        size_t grass = 0;
+        uint32_t sfxCount[16] = {};
+        data.reserve(header->numPolygons * 12);
+        for (u16 i = 0; i < header->numPolygons; i++) {
+            CollisionPoly* poly = &header->polyList[i];
+            if (poly->normal.y < (s16)(0.45f * 0x7FFF)) {
+                continue; // walls and ceilings
+            }
+            const u16 sfx = SurfaceType_GetSfx(&play->colCtx, poly, BGCHECK_SCENE);
+            sfxCount[sfx & 15]++;
+            const bool isGrass = sfx == kSfxGrass || sfx == kSfxTallGrass;
+            grass += isGrass ? 1 : 0;
+            for (int k = 0; k < 3; k++) {
+                const Vec3s& v = header->vtxList[COLPOLY_VTX_INDEX(poly->vtxData[k])];
+                data.push_back(v.x);
+                data.push_back(v.y);
+                data.push_back(v.z);
+                data.push_back(isGrass ? 1.0f : 0.0f);
+            }
+        }
+        SPDLOG_INFO("OOT Modern renderer: scene {} ground {} triangles, {} grass (sfx counts {} {} {} {} {} {} {} {} {} "
+                    "{} {} {}); skybox {} disabled {} indoors {} light index {:#x}",
+                    play->sceneNum, data.size() / 12, grass, sfxCount[0], sfxCount[1], sfxCount[2], sfxCount[3],
+                    sfxCount[4], sfxCount[5], sfxCount[6], sfxCount[7], sfxCount[8], sfxCount[9], sfxCount[10],
+                    sfxCount[11], play->skyboxId, play->envCtx.skyboxDisabled, play->envCtx.indoors,
+                    play->envCtx.unk_BF);
+    }
+    gfx_modern_set_ground(data.data(), data.size() / 12);
 }
 
 void FillParams(PlayState* play, ModernSceneParams* p) {
@@ -43,16 +107,31 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
     const LightDirectional& l2 = env.dirLight2.params.dir;
     const LightDirectional& key = (l2.y > l1.y) ? l2 : l1;
     float dir[3] = { (float)key.x, (float)key.y, (float)key.z };
-    float len = std::sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
-    if (len < 1.0f) {
+    if (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2] < 1.0f) {
         dir[0] = 0.0f;
         dir[1] = 1.0f;
         dir[2] = 0.0f;
-        len = 1.0f;
     }
-    p->sunDir[0] = dir[0] / len;
-    p->sunDir[1] = dir[1] / len;
-    p->sunDir[2] = dir[2] / len;
+    Normalize(dir);
+    if (outdoors && dir[1] > 0.82f) {
+        // Never straight overhead: around noon the sun keeps its direction but stays about 55 degrees high, so
+        // characters, trees and buildings cast readable shadows
+        float horiz[2] = { dir[0], dir[2] };
+        float len = std::sqrt(horiz[0] * horiz[0] + horiz[1] * horiz[1]);
+        if (len < 1e-3f) {
+            horiz[0] = 0.0f;
+            horiz[1] = 1.0f;
+            len = 1.0f;
+        }
+        const float y = 0.82f;
+        const float h = std::sqrt(1.0f - y * y);
+        dir[0] = horiz[0] / len * h;
+        dir[1] = y;
+        dir[2] = horiz[1] / len * h;
+    }
+    p->sunDir[0] = dir[0];
+    p->sunDir[1] = dir[1];
+    p->sunDir[2] = dir[2];
     p->sunDir[3] = outdoors ? 1.0f : 0.0f;
 
     for (int i = 0; i < 3; i++) {
@@ -65,23 +144,28 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
     const bool sunUp = l1.y >= l2.y;
     p->sunColor[3] = outdoors ? (sunUp ? 0.85f : 0.55f) : 0.0f;
 
+    const float time = play->gameplayFrames / 20.0f;
     p->eye[0] = play->view.eye.x;
     p->eye[1] = play->view.eye.y;
     p->eye[2] = play->view.eye.z;
-    p->eye[3] = play->gameplayFrames / 20.0f;
+    p->eye[3] = time;
     p->at[0] = play->view.lookAt.x;
     p->at[1] = play->view.lookAt.y;
     p->at[2] = play->view.lookAt.z;
     p->at[3] = 0.0f;
+    p->up[0] = play->view.up.x;
+    p->up[1] = play->view.up.y;
+    p->up[2] = play->view.up.z;
+    p->up[3] = 0.0f;
 
     const int fx = std::clamp(CVarGetInteger(CVAR_MODERN_FX_LEVEL, 0), 0, 2);
     const bool relief = CVarGetInteger(CVAR_MODERN_RENDER_RELIEF, 1) != 0;
-    p->lighting[0] = outdoors ? 0.85f : 0.6f;
+    p->lighting[0] = outdoors ? 0.9f : 0.6f;
     p->lighting[1] = relief ? 4.0f : 0.0f;
     p->lighting[2] = 0.35f;
     p->lighting[3] = 0.3f;
 
-    static constexpr float kBloom[3] = { 0.0f, 0.35f, 0.6f };
+    static constexpr float kBloom[3] = { 0.0f, 0.18f, 0.3f };
     static constexpr float kGrade[3] = { 0.0f, 0.6f, 1.0f };
     static constexpr float kSharpen[3] = { 0.0f, 0.35f, 0.5f };
     static constexpr float kVignette[3] = { 0.0f, 0.6f, 0.9f };
@@ -96,6 +180,74 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
     p->extra[2] = 38.0f;
     p->extra[3] = 2600.0f;
 
+    Player* player = GET_PLAYER(play);
+    if (player != nullptr) {
+        p->player[0] = player->actor.world.pos.x;
+        p->player[1] = player->actor.world.pos.y;
+        p->player[2] = player->actor.world.pos.z;
+    }
+    p->player[3] = 26.0f;
+
+    float wind[2] = { (float)env.windDirection.x, (float)env.windDirection.z };
+    const float windLen = std::sqrt(wind[0] * wind[0] + wind[1] * wind[1]);
+    p->wind[0] = windLen > 0.5f ? wind[0] / windLen : 0.7f;
+    p->wind[1] = windLen > 0.5f ? wind[1] / windLen : 0.7f;
+    p->wind[2] = std::clamp(env.windSpeed / 40.0f, 0.15f, 0.6f);
+
+    const int grass = std::clamp(CVarGetInteger(CVAR_MODERN_RENDER_GRASS, 1), 0, 2);
+    p->grass[0] = (float)grass;
+    p->grass[1] = 11.0f;
+    p->grass[2] = grass >= 2 ? 1000.0f : 800.0f;
+
+    sProceduralSky = CVarGetInteger(CVAR_MODERN_RENDER_SKY, 1) != 0 && outdoors &&
+                     play->skyboxId == SKYBOX_NORMAL_SKY && !env.skyboxDisabled;
+    p->sky[0] = sProceduralSky ? 1.0f : 0.0f;
+    p->sky[1] = play->view.fovy;
+    p->sky[2] = (env.gloomySkyMode != 0 || env.unk_EE[1] != 0 || env.lightningMode != 0) ? 0.85f : 0.0f;
+
+    float sun[3] = { env.sunPos.x, env.sunPos.y, env.sunPos.z };
+    Normalize(sun);
+    p->sunPos[0] = sun[0];
+    p->sunPos[1] = sun[1];
+    p->sunPos[2] = sun[2];
+
+    // Water surfaces: the scene's water boxes nearest to the camera
+    const CollisionHeader* header = play->colCtx.colHeader;
+    struct NearBox {
+        float distance;
+        const WaterBox* box;
+    };
+    NearBox nearest[16];
+    int count = 0;
+    if (header != nullptr && header->waterBoxes != nullptr) {
+        for (u16 i = 0; i < header->numWaterBoxes; i++) {
+            const WaterBox& w = header->waterBoxes[i];
+            const float cx = std::clamp(p->eye[0], (float)w.xMin, (float)(w.xMin + w.xLength));
+            const float cz = std::clamp(p->eye[2], (float)w.zMin, (float)(w.zMin + w.zLength));
+            const float dx = p->eye[0] - cx, dy = p->eye[1] - (float)w.ySurface, dz = p->eye[2] - cz;
+            const NearBox entry = { dx * dx + dy * dy + dz * dz, &w };
+            if (count < 16) {
+                nearest[count++] = entry;
+            } else {
+                NearBox* farthest = std::max_element(nearest, nearest + count, [](const NearBox& a, const NearBox& b) {
+                    return a.distance < b.distance;
+                });
+                if (entry.distance < farthest->distance) {
+                    *farthest = entry;
+                }
+            }
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        const WaterBox& w = *nearest[i].box;
+        p->water[i][0] = (float)w.xMin;
+        p->water[i][1] = (float)w.zMin;
+        p->water[i][2] = (float)(w.xMin + w.xLength);
+        p->water[i][3] = (float)(w.zMin + w.zLength);
+        p->waterY[i / 4][i % 4] = (float)w.ySurface;
+    }
+    p->waterInfo[0] = (float)count;
+
     // Same conditions the renderer uses to draw the shadow map
     sRealShadows = shadows > 0 && outdoors && p->sunDir[1] > 0.08f && p->sunColor[3] > 0.0f;
 }
@@ -103,13 +255,16 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
 void OnPlayDrawBegin() {
     sWorldOpen = false;
     sRealShadows = false;
+    sProceduralSky = false;
     PlayState* play = gPlayState;
     // Paused (frozen background) or a transition drawn instead of the world: no world pass
     if (play == nullptr || R_PAUSE_MENU_MODE > 1 || gTrnsnUnkState == 3 || !IsSupported()) {
         return;
     }
+    UploadGround(play);
     GraphicsContext* gfxCtx = play->state.gfxCtx;
     auto* params = static_cast<ModernSceneParams*>(Graph_Alloc(gfxCtx, sizeof(ModernSceneParams)));
+    *params = {};
     FillParams(play, params);
 
     // Appended straight to the world display lists (what POLY_OPA_DISP/POLY_XLU_DISP expand to): the commands
@@ -126,17 +281,36 @@ void OnPlayDrawEnd() {
     }
     sWorldOpen = false;
     GraphicsContext* gfxCtx = gPlayState->state.gfxCtx;
-    Gfx* gfx = gfxCtx->polyXlu.p;
+    // The opaque list runs before the translucent one: grass goes after opaque geometry, effects after everything
+    Gfx* gfx = gfxCtx->polyOpa.p;
+    gSPModernWorldOpaqueEnd(gfx++);
+    gfxCtx->polyOpa.p = gfx;
+    gfx = gfxCtx->polyXlu.p;
     gSPModernWorldEnd(gfx++);
     gfxCtx->polyXlu.p = gfx;
 }
 
 void RegisterModernRender() {
     sOn = CVarGetInteger(CVAR_MODERN_RENDER_LIGHTING, 0) != 0;
+    if (!sOn) {
+        sGroundHeader = nullptr;
+        sGroundScene = -1;
+    }
     COND_HOOK(OnPlayDrawBegin, sOn, OnPlayDrawBegin);
     COND_HOOK(OnPlayDrawEnd, sOn, OnPlayDrawEnd);
     COND_VB_SHOULD(VB_DRAW_ACTOR_SHADOW, sOn, {
         if (sRealShadows) {
+            *should = false;
+        }
+    });
+    COND_VB_SHOULD(VB_DRAW_SKYBOX, sOn, {
+        PlayState* play = va_arg(args, PlayState*);
+        if (sProceduralSky && play->skyboxId == SKYBOX_NORMAL_SKY) {
+            *should = false;
+        }
+    });
+    COND_VB_SHOULD(VB_DRAW_SUN_AND_MOON, sOn, {
+        if (sProceduralSky) {
             *should = false;
         }
     });
