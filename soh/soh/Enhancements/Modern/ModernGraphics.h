@@ -9,8 +9,9 @@
 #define CVAR_MODERN_GRAPHICS_PROFILE CVAR_MODERN("GraphicsProfile")
 
 // Graphics profiles only switch options that already exist in Ship of Harkinian and are purely visual
-// (frame interpolation, MSAA, internal resolution, LOD, culling/fade, 3D drops, animated pause Link) and the
-// OOT Modern visual effects level (Modern: subtle, Maximum: vivid).
+// (frame interpolation, MSAA, internal resolution, LOD, culling/fade, 3D drops, animated pause Link), the
+// OOT Modern visual effects level (Modern: subtle, Maximum: vivid) and the modern renderer (lighting, sun
+// shadows (Modern: medium, Maximum: high), ambient occlusion, surface relief, sharp textures).
 // Gameplay-affecting options (e.g. actor draw/update distance) are never touched.
 namespace Modern {
 

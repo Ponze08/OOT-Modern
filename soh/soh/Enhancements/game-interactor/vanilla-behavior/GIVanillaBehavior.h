@@ -2764,6 +2764,15 @@ typedef enum {
 
     // #### `result`
     // ```c
+    // actor->shape.shadowDraw != NULL
+    // ```
+    // Drawing of the actor's original shadow (circle, feet or horse shadow) in `Actor_Draw`. Only visual.
+    // #### `args`
+    // - `*Actor`
+    VB_DRAW_ACTOR_SHADOW,
+
+    // #### `result`
+    // ```c
     // true
     // ```
     // Background of a message box (Message_DrawTextBox). A handler that returns false may append its own

@@ -2812,7 +2812,7 @@ void Actor_Draw(PlayState* play, Actor* actor) {
         }
     }
 
-    if (actor->shape.shadowDraw != NULL) {
+    if (GameInteractor_Should(VB_DRAW_ACTOR_SHADOW, actor->shape.shadowDraw != NULL, actor)) {
         actor->shape.shadowDraw(actor, lights, play);
     }
 

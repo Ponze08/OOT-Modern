@@ -3,6 +3,7 @@
 #include "UIWidgets.hpp"
 #include "soh/Enhancements/Modern/ModernGraphics.h"
 #include "soh/Enhancements/Modern/ModernHud.h"
+#include "soh/Enhancements/Modern/ModernRender.h"
 #include "soh/Enhancements/Modern/ModernSettings.h"
 #include "soh/Enhancements/Modern/ModernStrings.h"
 
@@ -40,6 +41,18 @@ WidgetFunc LocalizedModernOnly(Str label, Str tooltip) {
 
 WidgetFunc LocalizedHeader(Str label) {
     return [label](WidgetInfo& info) { info.name = Tr(label); };
+}
+
+// Modern renderer options: greyed out when the backend cannot run it and, for the lighting details, while
+// modern lighting is off.
+WidgetFunc LocalizedRender(Str label, Str tooltip, bool needsLighting) {
+    return [label, tooltip, needsLighting](WidgetInfo& info) {
+        info.name = Tr(label);
+        info.options->tooltip = Tr(tooltip);
+        const bool supported = Modern::Render::IsSupported();
+        info.options->disabled = !supported || (needsLighting && !Modern::Render::IsActive());
+        info.options->disabledTooltip = Tr(supported ? Str::RenderRequiresLighting : Str::RenderUnsupported);
+    };
 }
 
 } // namespace
@@ -136,6 +149,41 @@ void SohMenu::AddMenuModern() {
                      .DefaultIndex(0)
                      .LabelPosition(LabelPositions::Far)
                      .ComponentAlignment(ComponentAlignments::Right));
+    AddWidget(path, "Modern Lighting", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_RENDER_LIGHTING)
+        .RaceDisable(false)
+        .PreFunc(LocalizedRender(Str::RenderLighting, Str::RenderLightingTooltip, false));
+    AddWidget(path, "Sun Shadows", WIDGET_CVAR_COMBOBOX)
+        .CVar(CVAR_MODERN_RENDER_SHADOWS)
+        .RaceDisable(false)
+        .PreFunc([](WidgetInfo& info) {
+            LocalizedRender(Str::RenderShadows, Str::RenderShadowsTooltip, true)(info);
+            auto options = std::static_pointer_cast<ComboboxOptions>(info.options);
+            options->comboMap = {
+                { 0, Tr(Str::GraphicsEffectsOff) },
+                { 1, Tr(Str::RenderShadowsMedium) },
+                { 2, Tr(Str::RenderShadowsHigh) },
+            };
+        })
+        .Options(ComboboxOptions()
+                     .ComboMap({ { 0, "Off" }, { 1, "Medium" }, { 2, "High" } })
+                     .DefaultIndex(1)
+                     .LabelPosition(LabelPositions::Far)
+                     .ComponentAlignment(ComponentAlignments::Right));
+    AddWidget(path, "Ambient Occlusion", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_RENDER_AO)
+        .RaceDisable(false)
+        .PreFunc(LocalizedRender(Str::RenderAo, Str::RenderAoTooltip, true))
+        .Options(CheckboxOptions().DefaultValue(true));
+    AddWidget(path, "Surface Relief", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_RENDER_RELIEF)
+        .RaceDisable(false)
+        .PreFunc(LocalizedRender(Str::RenderRelief, Str::RenderReliefTooltip, true))
+        .Options(CheckboxOptions().DefaultValue(true));
+    AddWidget(path, "Sharp Textures", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_RENDER_TEXTURES)
+        .RaceDisable(false)
+        .PreFunc(LocalizedRender(Str::RenderTextures, Str::RenderTexturesTooltip, false));
 
     // Status
     AddWidget(path, "OOT Modern Status", WIDGET_SEPARATOR_TEXT).PreFunc(LocalizedHeader(Str::SectionStatus));

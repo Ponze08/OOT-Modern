@@ -101,25 +101,54 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
     { "Available with the Modern interface mode.", "Disponibile con la modalit" A_GRAVE " interfaccia Moderna." },
     { "Graphics", "Grafica" },
     { "Graphics Profile", "Profilo grafico" },
-    { "Applies a set of existing visual options (frame interpolation, anti-aliasing, level of detail, culling,\n"
-      "3D drops, animated pause Link). Gameplay is not affected.\n"
-      "Original restores the values you had before the first profile. Single options stay editable in\n"
+    { "Applies a set of visual options: frame interpolation, anti-aliasing, level of detail, culling, 3D drops,\n"
+      "animated pause Link and the modern renderer (lighting, sun shadows, ambient occlusion, surface relief,\n"
+      "sharp textures, visual effects). Gameplay is not affected.\n"
+      "Original restores the values you had before the first profile. Single options stay editable here and in\n"
       "Settings > Graphics and Enhancements > Graphics.",
-      "Applica un gruppo di opzioni visive esistenti (interpolazione dei fotogrammi, antialiasing, livello di\n"
-      "dettaglio, culling, oggetti 3D, Link animato nella pausa). Il gameplay non cambia.\n"
+      "Applica un gruppo di opzioni visive: interpolazione dei fotogrammi, antialiasing, livello di dettaglio,\n"
+      "culling, oggetti 3D, Link animato nella pausa e il renderer moderno (illuminazione, ombre del sole,\n"
+      "occlusione ambientale, rilievo, texture nitide, effetti visivi). Il gameplay non cambia.\n"
       "Originale ripristina i valori che avevi prima del primo profilo. Le singole opzioni restano modificabili\n"
-      "in Settings > Graphics ed Enhancements > Graphics." },
+      "qui e in Settings > Graphics ed Enhancements > Graphics." },
     { "Original", "Originale" },
     { "Modern (60 FPS, 4x MSAA)", "Moderno (60 FPS, MSAA 4x)" },
     { "Maximum (refresh rate, 1.5x resolution)", "Massimo (frequenza schermo, risoluzione 1.5x)" },
     { "Visual Effects", "Effetti visivi" },
-    { "Soft glow, warmer tones and a light vignette on the 3D world (HUD and text stay sharp). Set by the\n"
-      "graphics profile; Off draws the world exactly as the original.",
-      "Bagliore morbido, toni pi\xC3\xB9 caldi e una leggera vignettatura sul mondo 3D (HUD e testi restano\n"
-      "nitidi). Impostati dal profilo grafico; Disattivati disegna il mondo come l'originale." },
+    { "Glow on bright areas, colour grading, sharpening and a light vignette on the 3D world (HUD and text\n"
+      "stay sharp). Set by the graphics profile; Off draws the world exactly as the original.",
+      "Bagliore sulle zone luminose, color grading, nitidezza e una leggera vignettatura sul mondo 3D (HUD e\n"
+      "testi restano nitidi). Impostati dal profilo grafico; Disattivati disegna il mondo come l'originale." },
     { "Off", "Disattivati" },
     { "Subtle", "Leggeri" },
     { "Vivid", "Intensi" },
+    { "Modern Lighting", "Illuminazione moderna" },
+    { "Per-pixel sunlight and sky light on the whole 3D world, using the scene's own light colours and the\n"
+      "time of day. Visual effects add ambient occlusion, bloom, sharpening and colour grading.\n"
+      "Menus, HUD and text are not affected. Requires the Direct3D 11 renderer.",
+      "Luce del sole e del cielo calcolata per pixel su tutto il mondo 3D, con i colori di luce della scena e\n"
+      "l'ora del giorno. Gli effetti visivi aggiungono occlusione ambientale, bagliore, nitidezza e color\n"
+      "grading. Menu, HUD e testi non cambiano. Richiede il renderer Direct3D 11." },
+    { "Sun Shadows", "Ombre del sole" },
+    { "Real shadows cast by the sun or the moon outdoors, from characters, trees and buildings. They replace\n"
+      "the round shadows under characters while the sun is up.",
+      "Ombre reali proiettate dal sole o dalla luna all'aperto da personaggi, alberi ed edifici. Sostituiscono\n"
+      "le ombre rotonde sotto i personaggi quando il sole " E_GRAVE " alto." },
+    { "Medium", "Medie" },
+    { "High", "Alte" },
+    { "Ambient Occlusion", "Occlusione ambientale" },
+    { "Soft contact shadows in corners, under objects and between surfaces.",
+      "Ombre morbide di contatto negli angoli, sotto gli oggetti e tra le superfici." },
+    { "Surface Relief", "Rilievo delle superfici" },
+    { "Lights the original textures as if they had depth (stone, bark, grass), without new assets.",
+      "Illumina le texture originali come se avessero profondit" A_GRAVE " (pietra, corteccia, erba), senza nuovi\n"
+      "asset." },
+    { "Sharp Textures", "Texture nitide" },
+    { "Mipmaps and 16x anisotropic filtering: distant and slanted surfaces stay clean instead of shimmering.",
+      "Mipmap e filtro anisotropico 16x: le superfici lontane e inclinate restano pulite invece di sfarfallare." },
+    { "Not available with the current renderer (use Direct3D 11 in Settings > Graphics).",
+      "Non disponibile con il renderer attuale (usa Direct3D 11 in Settings > Graphics)." },
+    { "Available with Modern Lighting.", "Disponibile con l'illuminazione moderna." },
     { "Screens", "Schermate" },
     { "Modern Start and Title Screen", "Avvio e titolo moderni" },
     { "Skips the boot logos, shows the OOT Modern splash and a new start prompt on the title screen.\n"

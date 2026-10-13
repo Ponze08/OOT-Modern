@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <libultraship/bridge/consolevariablebridge.h>
 
+#include "ModernRender.h"
 #include "ModernSettings.h"
 #include "soh/Enhancements/game-interactor/GameInteractor.h"
 #include "soh/ShipInit.hpp"
@@ -194,11 +195,13 @@ void Apply() {
 }
 
 void RegisterModernPostFx() {
-    sOn = IsModernMode() && CurrentLevel() > 0;
+    // The modern renderer applies these effects itself (better, with its own pipeline)
+    sOn = IsModernMode() && CurrentLevel() > 0 && !Render::IsActive();
     COND_HOOK(OnPlayDrawEnd, sOn, Apply);
 }
 
-static RegisterShipInitFunc initFunc(RegisterModernPostFx, { CVAR_MODERN_MODE, CVAR_MODERN_FX_LEVEL });
+static RegisterShipInitFunc initFunc(RegisterModernPostFx,
+                                     { CVAR_MODERN_MODE, CVAR_MODERN_FX_LEVEL, CVAR_MODERN_RENDER_LIGHTING });
 
 } // namespace
 
