@@ -39,6 +39,7 @@ typedef struct ModernSceneParams {
     float pointColor[8][4];
     float pointInfo[4];   // x: number of point lights
     float foliage[4];     // x: leaves on tree crowns (0 off), y: wind sway (world units), z, w: unused
+    float reflect[4];     // x: shine of polished floors (0..1), y: wetness of the ground in rain (0..1)
     float debug[4];       // x: 1 tints surfaces recognised as foliage (QA only)
 } ModernSceneParams;
 

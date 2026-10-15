@@ -270,7 +270,8 @@ float3 ModernWater(float3 base, inout float alpha, float3 P, float3 V) {
 // base: the original colour (texture, vertex colour and combiner). Unlit (pre-lit) geometry gains sun, sky and
 // shadows relative to an average lighting; lit geometry (characters) already has the game's vertex lighting, so
 // only the difference made by shadows and surface relief is applied.
-float3 ModernLight(float3 base, float3 P, float3 N, float3 Nv, float3 faceN, float3 V, bool lit, float foliage) {
+float3 ModernLight(float3 base, float3 P, float3 N, float3 Nv, float3 faceN, float3 V, bool lit, bool actor,
+                   float foliage) {
     float3 L = m_sunDir.xyz;
     float ndl = dot(N, L);
     // Leaves: softer wrap-around light
@@ -287,14 +288,14 @@ float3 ModernLight(float3 base, float3 P, float3 N, float3 Nv, float3 faceN, flo
     }
     float3 ratio = lightNow / max(reference, 0.04);
     // Characters keep the game's own shading: shadows darken them, nothing over-brightens them
-    ratio = lit ? clamp(ratio, 0.5, 1.15) : ratio;
+    ratio = actor ? clamp(ratio, 0.5, 1.15) : ratio;
     float3 c = base * lerp(float3(1.0, 1.0, 1.0), ratio, m_lighting.x);
 
     float3 H = normalize(L + V);
-    float spec = pow(saturate(dot(N, H)), 40.0) * saturate(ndl * 3.0) * shadow * (lit ? 0.25 : 1.0) * (1.0 - foliage);
+    float spec = pow(saturate(dot(N, H)), 40.0) * saturate(ndl * 3.0) * shadow * (actor ? 0.25 : 1.0) * (1.0 - foliage);
     float fres = pow(1.0 - saturate(dot(N, V)), 5.0);
     c += sun * spec * m_lighting.z * (0.25 + 0.75 * fres) * (0.4 + dot(base, float3(0.3, 0.4, 0.3)));
-    if (lit) {
+    if (actor) {
         c += sky * fres * m_lighting.w * 0.6 * (0.4 + 0.6 * shadow);
     }
     // Sunlight through leaves when looking towards the sun
@@ -388,12 +389,13 @@ PSInput VSMain(
     @if(o_modern)
         result.worldPos = worldPos;
         result.worldNormal = worldNormal;
-        if (worldNormal.w > 0.5 && mv_wind.y > 0.0) {
+        float material = worldNormal.w > 15.5 ? worldNormal.w - 16.0 : worldNormal.w;
+        if (material > 0.5 && mv_wind.y > 0.0) {
             // Leaves sway in the wind: the position is recomputed with the pass's view
             float t = mv_wind.w;
             float phase = dot(worldPos.xz, float2(0.021, 0.017)) + worldPos.y * 0.013;
             float sway = sin(t * 1.7 + phase) * 0.6 + sin(t * 3.1 + phase * 2.3) * 0.25 + sin(t * 7.0 + phase * 5.0) * 0.15;
-            float amount = worldNormal.w < 1.5 ? 1.0 : 0.45; // gentler when only probably leaves
+            float amount = material < 1.5 ? 1.0 : 0.45; // gentler when only probably leaves
             float3 offset = float3(mv_wind.x, sin(t * 2.3 + phase * 1.7) * 0.3, mv_wind.z) * sway * mv_wind.y * amount;
             float4 p = float4(worldPos + offset, 1.0);
             result.position = float4(dot(mv_clipRow[0], p), dot(mv_clipRow[1], p), dot(mv_clipRow[2], p),
@@ -555,11 +557,15 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
         mFaceN = dot(mFaceN, mV) < 0.0 ? -mFaceN : mFaceN;
         float mVnLen = length(input.worldNormal.xyz);
         bool mLit = mVnLen > 0.5;
+        // Characters and objects keep the game's own shading; scenery (lit or pre-lit) gets the full treatment
+        bool mActor = input.worldNormal.w > 15.5;
+        float mMaterial = mActor ? input.worldNormal.w - 16.0 : input.worldNormal.w;
         float3 mNv = mLit ? input.worldNormal.xyz / mVnLen : mFaceN;
         mNv = (mLit && dot(mNv, mV) < -0.2) ? -mNv : mNv;
         float3 mN = mNv;
         float mFoliage = 0.0;
         float mDetailShade = 1.0;
+        float3 mDebugDetail = float3(1.0, 0.0, 0.0); // QA: red = no texture relief on this surface
         @if(o_textures[0])
         {
             // Surface relief from the texture's luminance used as a height map (no tangents needed)
@@ -580,16 +586,18 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
             float2 mFoot = max(abs(ddx(mUv * mTs)), abs(ddy(mUv * mTs)));
             float mMag = saturate((1.0 / max(max(mFoot.x, mFoot.y), 0.0001) - 2.0) / 5.0);
             float mRough = saturate((abs(mHr - mHl) + abs(mHu - mHd)) * 5.0);
-            float mDetail = ModernNoise(mUv * mTs * 3.0) * 0.6 + ModernNoise(mUv * mTs * 7.3) * 0.4;
-            float mDetailAmount = mLit ? 0.0 : mMag * (0.25 + 0.75 * mRough);
-            mDhdx += ddx(mDetail) * 0.5 * mDetailAmount;
-            mDhdy += ddy(mDetail) * 0.5 * mDetailAmount;
-            mDetailShade = 1.0 + (mDetail - 0.5) * 0.2 * mDetailAmount;
+            float mDetail = ModernNoise(mUv * mTs * 3.0) * 0.55 + ModernNoise(mUv * mTs * 7.3) * 0.3 +
+                            ModernNoise(mUv * mTs * 15.1) * 0.15;
+            float mDetailAmount = mActor ? 0.0 : mMag * (0.45 + 0.55 * mRough);
+            mDhdx += ddx(mDetail) * 0.7 * mDetailAmount;
+            mDhdy += ddy(mDetail) * 0.7 * mDetailAmount;
+            mDetailShade = 1.0 + (mDetail - 0.5) * 0.26 * mDetailAmount;
+            mDebugDetail = float3(mMag, mRough, mDetailAmount);
             float3 mR1 = cross(mDpdy, mN);
             float3 mR2 = cross(mN, mDpdx);
             float mDet = dot(mDpdx, mR1);
             float3 mGrad = sign(mDet) * (mDhdx * mR1 + mDhdy * mR2);
-            float3 mBumped = abs(mDet) * mN - (mLit ? 0.0 : m_lighting.y) * mGrad;
+            float3 mBumped = abs(mDet) * mN - (mActor ? 0.0 : m_lighting.y) * mGrad;
             float mBumpedLen = length(mBumped);
             mN = mBumpedLen > 1e-10 ? mBumped / mBumpedLen : mN;
         }
@@ -597,14 +605,16 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
         // Leaves (see-through green textures): soft rounded lighting and light through the leaves
         // Green, including the blue-green of pines; greys, rock and wood are not
         bool mGreen = texel.g > texel.r * 1.05 && texel.g >= texel.b * 0.9;
-        mFoliage = (!mLit && (input.worldNormal.w > 0.5 && input.worldNormal.w < 1.5 ||
-                              input.worldNormal.w > 2.5 && mGreen)) ? 1.0 : 0.0;
+        mFoliage = (!mActor && (mMaterial > 0.5 && mMaterial < 1.5 || mMaterial > 2.5 && mGreen)) ? 1.0 : 0.0;
         mN = normalize(lerp(mN, normalize(mN + float3(0.0, 0.8, 0.0)), mFoliage * 0.5));
-        texel.rgb = ModernLight(texel.rgb * mDetailShade, mP, mN, mNv, mFaceN, mV, mLit, mFoliage);
-        if (m_debug.x > 0.5) {
+        texel.rgb = ModernLight(texel.rgb * mDetailShade, mP, mN, mNv, mFaceN, mV, mLit, mActor, mFoliage);
+        if (m_debug.x > 1.5) {
+            // QA: r = magnification, g = roughness, b = detail amount
+            texel.rgb = mDebugDetail;
+        } else if (m_debug.x > 0.5) {
             // QA: leaves pink (orange when only confirmed by colour); rejected candidates cyan
-            texel.rgb = mFoliage > 0.5 ? (input.worldNormal.w < 1.5 ? float3(1.0, 0.1, 0.6) : float3(1.0, 0.55, 0.0))
-                        : input.worldNormal.w > 2.5 ? float3(0.1, 0.9, 1.0)
+            texel.rgb = mFoliage > 0.5 ? (mMaterial < 1.5 ? float3(1.0, 0.1, 0.6) : float3(1.0, 0.55, 0.0))
+                        : mMaterial > 2.5 ? float3(0.1, 0.9, 1.0)
                         : texel.rgb;
         }
         @if(o_alpha && !o_texture_edge)

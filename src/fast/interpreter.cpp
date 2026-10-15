@@ -2147,6 +2147,14 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         mRapi->ModernSetView(mModernParams, mModernView);
     }
 
+    // Characters and objects are drawn with a scaled-down model matrix (actor scale, typically 0.01); rooms and
+    // scenery use world units
+    bool modernActor = false;
+    if (modern) {
+        const float(*mv)[4] = mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1];
+        modernActor = mv[0][0] * mv[0][0] + mv[0][1] * mv[0][1] + mv[0][2] * mv[0][2] < 0.25f;
+    }
+
     // Foliage: see-through textures that end up green (their own colour, or a grey texture tinted green by the
     // primitive, environment or vertex colours) are leaves: they sway, cast shadows and grow 3D leaves
     float modernMaterial = 0.0f;
@@ -2357,8 +2365,8 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
             mBufVbo[mBufVboLen++] = v_arr[i]->nx;
             mBufVbo[mBufVboLen++] = v_arr[i]->ny;
             mBufVbo[mBufVboLen++] = v_arr[i]->nz;
-            // 0 = other, 1 = leaves, 3 = probably leaves
-            mBufVbo[mBufVboLen++] = modernMaterial;
+            // 0 = other, 1 = leaves, 3 = probably leaves; +16 = character or object (scaled-down model)
+            mBufVbo[mBufVboLen++] = modernMaterial + (modernActor ? 16.0f : 0.0f);
         }
 
         // struct RGBA *color = &v_arr[i]->color;

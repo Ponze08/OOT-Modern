@@ -247,6 +247,7 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernDownPs;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernUpPs;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernCompositePs[2];
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernReflectPs[2];
     Microsoft::WRL::ComPtr<ID3D11RasterizerState> mModernShadowRs;
     Microsoft::WRL::ComPtr<ID3D11RasterizerState> mModernPostRs;
     Microsoft::WRL::ComPtr<ID3D11DepthStencilState> mModernShadowDss;
@@ -259,6 +260,7 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     ModernTarget mModernScene;
     ModernTarget mModernAo[2];
     ModernTarget mModernBloom[5];
+    ModernTarget mModernReflect;
     // Procedural sky
     Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernSkyPs;
     Microsoft::WRL::ComPtr<ID3D11Buffer> mModernSkyCb;

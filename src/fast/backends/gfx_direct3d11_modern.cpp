@@ -69,6 +69,7 @@ struct ModernPostCB {
     float bloom[4];
     float grade[4];
     float misc[4];
+    float ssr[4]; // floor shine, wetness, reflection texture width, height
 };
 
 struct ModernPassCB {
@@ -100,6 +101,7 @@ cbuffer PostCB : register(b0) {
     float4 bloom;      // threshold, knee, intensity
     float4 grade;      // amount, saturation, contrast, vignette
     float4 misc;       // sharpening, ambient occlusion texture size
+    float4 ssr;        // floor shine, wetness, reflection texture size
 };
 
 cbuffer PassCB : register(b1) {
@@ -115,6 +117,7 @@ Texture2D<float> g_depth : register(t1);
 #endif
 Texture2D g_aux : register(t2);
 Texture2D g_src : register(t3);
+Texture2D g_refl : register(t4);
 SamplerState g_linear : register(s0);
 SamplerState g_point : register(s1);
 
@@ -293,6 +296,99 @@ float3 SceneAt(int2 p) {
     return g_scene.Load(int3(clamp(p, int2(0, 0), int2(target.xy) - 1), 0)).rgb;
 }
 
+float3 NormalAt(int2 p, float3 P) {
+    float3 Pr = WorldPos(p + int2(1, 0) + 0.5, LoadDepth(p + int2(1, 0)));
+    float3 Pl = WorldPos(p - int2(1, 0) + 0.5, LoadDepth(p - int2(1, 0)));
+    float3 Pd = WorldPos(p + int2(0, 1) + 0.5, LoadDepth(p + int2(0, 1)));
+    float3 Pu = WorldPos(p - int2(0, 1) + 0.5, LoadDepth(p - int2(0, 1)));
+    float3 dx = dot(Pr - P, Pr - P) < dot(P - Pl, P - Pl) ? Pr - P : P - Pl;
+    float3 dy = dot(Pd - P, Pd - P) < dot(P - Pu, P - Pu) ? Pd - P : P - Pu;
+    float3 N = cross(dy, dx);
+    float nl = length(N);
+    float3 toEye = eye.xyz - P;
+    N = nl > 1e-8 ? N / nl : normalize(toEye);
+    return dot(N, toEye) < 0.0 ? -N : N;
+}
+
+float2 PixelOf(float4 c) {
+    float2 ndc = c.xy / c.w;
+    return float2(viewport.x + (ndc.x * 0.5 + 0.5) * viewport.z, viewport.y + (0.5 - ndc.y * 0.5) * viewport.w);
+}
+
+// Screen-space reflections on polished and wet floors (half resolution): the reflected ray is marched through the
+// depth buffer and the colour of what it meets is taken from the frame. Output: rgb colour, a weight.
+float4 PSReflect(VSOut i) : SV_Target {
+    int2 p = int2(i.uv * target.xy);
+    float d = LoadDepth(p);
+    if (d >= 0.99999) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    float3 P = WorldPos(p + 0.5, d);
+    float3 N = NormalAt(p, P);
+    if (N.y < 0.85) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    // Polished look on low-saturation surfaces (stone, marble, wood), not on carpets, grass or painted parts
+    float3 base = g_scene.Load(int3(p, 0)).rgb;
+    float mx = max(base.r, max(base.g, base.b));
+    float sat = (mx - min(base.r, min(base.g, base.b))) / max(mx, 0.05);
+    float shine = ssr.x * (1.0 - smoothstep(0.15, 0.4, sat));
+    float wet = ssr.y * smoothstep(0.92, 0.99, N.y) * (1.0 - smoothstep(0.35, 0.6, sat));
+    float amount = saturate(shine + wet * 0.7);
+    if (amount < 0.01) {
+        return float4(0.0, 0.0, 0.0, 0.0);
+    }
+    float3 V = normalize(P - eye.xyz);
+    float3 R = reflect(V, N);
+    float t = 6.0;
+    float prev = 0.0;
+    float3 col = float3(0.0, 0.0, 0.0);
+    float hit = 0.0;
+    [loop] for (int k = 0; k < 40; k++) {
+        float4 c = float4(dot(clipRow[0], float4(P + R * t, 1.0)), dot(clipRow[1], float4(P + R * t, 1.0)),
+                          dot(clipRow[2], float4(P + R * t, 1.0)), dot(clipRow[3], float4(P + R * t, 1.0)));
+        if (c.w <= 1.0) {
+            break;
+        }
+        float2 ndc = c.xy / c.w;
+        if (abs(ndc.x) > 1.0 || abs(ndc.y) > 1.0) {
+            break;
+        }
+        float2 px = PixelOf(c);
+        float3 Q = WorldPos(px, LoadDepth(int2(px)));
+        float sampleDist = length(P + R * t - eye.xyz);
+        float sceneDist = length(Q - eye.xyz);
+        if (sceneDist < sampleDist - 1.0 && sampleDist - sceneDist < t * 0.3 + 12.0) {
+            // Refine between the last two steps
+            float lo = prev;
+            float hi = t;
+            [unroll] for (int r = 0; r < 5; r++) {
+                float mid = (lo + hi) * 0.5;
+                float4 cm = float4(dot(clipRow[0], float4(P + R * mid, 1.0)), dot(clipRow[1], float4(P + R * mid, 1.0)),
+                                   dot(clipRow[2], float4(P + R * mid, 1.0)), dot(clipRow[3], float4(P + R * mid, 1.0)));
+                float2 pm = PixelOf(cm);
+                float3 Qm = WorldPos(pm, LoadDepth(int2(pm)));
+                if (length(Qm - eye.xyz) < length(P + R * mid - eye.xyz)) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            float4 ch = float4(dot(clipRow[0], float4(P + R * hi, 1.0)), dot(clipRow[1], float4(P + R * hi, 1.0)),
+                               dot(clipRow[2], float4(P + R * hi, 1.0)), dot(clipRow[3], float4(P + R * hi, 1.0)));
+            float2 ph = clamp(PixelOf(ch), float2(0.0, 0.0), target.xy - 1.0);
+            col = g_scene.Load(int3(int2(ph), 0)).rgb;
+            float2 nh = ch.xy / ch.w;
+            hit = (1.0 - smoothstep(0.8, 1.0, max(abs(nh.x), abs(nh.y)))) * (1.0 - smoothstep(1200.0, 2400.0, hi));
+            break;
+        }
+        prev = t;
+        t *= 1.2;
+    }
+    float F = 0.04 + 0.96 * pow(1.0 - saturate(dot(-V, N)), 5.0);
+    return float4(col, saturate(amount * (0.3 + 0.7 * F) * hit));
+}
+
 float4 PSComposite(VSOut i) : SV_Target {
     int2 p = int2(i.pos.xy);
     float3 c = SceneAt(p);
@@ -313,6 +409,10 @@ float4 PSComposite(VSOut i) : SV_Target {
         float dist = length(WorldPos(p + 0.5, d) - eye.xyz);
         float fade = 1.0 - smoothstep(ao.z, ao.w, dist);
         c *= lerp(1.0, AoAt(i.uv, dist), ao.x * fade);
+    }
+    if (ssr.x > 0.0 || ssr.y > 0.0) {
+        float4 r = g_refl.SampleLevel(g_linear, i.uv, 0);
+        c = lerp(c, r.rgb, r.a);
     }
     if (bloom.z > 0.0) {
         c += g_src.SampleLevel(g_linear, i.uv, 0).rgb * bloom.z;
@@ -447,6 +547,7 @@ struct ModernGrassCB {
     float eye[4];
     float centre[4];  // x, z, map texels
     float fallback[4];
+    float tint[4];    // colour of the scene light (to tell grass from dirt by the ground's colour)
 };
 
 constexpr uint32_t kGrassMapSize = 512;
@@ -600,6 +701,7 @@ cbuffer GrassCB : register(b0) {
     float4 eye;
     float4 centre;
     float4 fallback;
+    float4 tint;
 };
 
 cbuffer ModernCB : register(b3) {
@@ -766,6 +868,14 @@ GrassOut VSGrass(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     if (m.y < 0.6) {
         return Hidden();
     }
+    // Grass coverage around the blade: borders of grass areas taper instead of ending in a wall
+    float cover = m.y;
+    [unroll] for (int c = 0; c < 8; c++) {
+        float ang = c * 0.785398 + 0.4;
+        cover += SampleMap(xz + float2(cos(ang), sin(ang)) * (c < 4 ? 14.0 : 30.0)).y;
+    }
+    cover /= 9.0;
+    edge *= smoothstep(0.2, 1.0, cover);
     float3 root = float3(xz.x, m.x, xz.y);
     float camDist = length(root - eye.xyz);
     edge *= smoothstep(30.0, 110.0, camDist);
@@ -810,7 +920,18 @@ GrassOut VSGrass(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         }
     }
 
-    float height = params.y * lerp(0.55, 1.35, Rand(seed)) * edge;
+    // Grass only where the drawn ground looks like grass, not on dirt paths and sand: the ground colour is
+    // compared after removing the colour of the scene's light
+    float3 albedo = col / max(tint.rgb, 0.05);
+    float greenness = (albedo.g - albedo.r) / (albedo.g + albedo.r + 0.05);
+    float grassLike = smoothstep(-0.07, 0.03, greenness);
+    // Taller and shorter patches
+    float patch = 0.5 + 0.5 * sin(xz.x * 0.011 + sin(xz.y * 0.007) * 2.0) * sin(xz.y * 0.013 + 1.7);
+    float height = params.y * lerp(0.55, 1.35, Rand(seed)) * edge * lerp(0.35, 1.0, grassLike) *
+                   lerp(0.65, 1.25, patch);
+    if (grassLike < Rand(seed) * 0.8) {
+        return Hidden();
+    }
     float angle = Rand(seed) * 6.2831853;
     float2 facing = float2(cos(angle), sin(angle));
     float leanAngle = Rand(seed) * 6.2831853;
@@ -1214,6 +1335,8 @@ bool GfxRenderingAPIDX11::ModernInit() {
         { "PSUp", false, &mModernUpPs },
         { "PSComposite", false, &mModernCompositePs[0] },
         { "PSComposite", true, &mModernCompositePs[1] },
+        { "PSReflect", false, &mModernReflectPs[0] },
+        { "PSReflect", true, &mModernReflectPs[1] },
     };
     for (auto& ps : pixelShaders) {
         ComPtr<ID3DBlob> blob = ModernCompile(kPostShader, ps.entry, "ps_4_1", ps.msaa);
@@ -1548,6 +1671,14 @@ void GfxRenderingAPIDX11::ModernOpaqueEnd(const ModernSceneParams& params, const
         cb.fallback[0] = params.skyColor[0] * 0.30f + 0.05f;
         cb.fallback[1] = params.skyColor[1] * 0.45f + 0.08f;
         cb.fallback[2] = params.skyColor[2] * 0.18f + 0.02f;
+        float tint[3], tintMax = 0.0f;
+        for (int i = 0; i < 3; i++) {
+            tint[i] = params.skyColor[i] + params.sunColor[i] * 0.7f;
+            tintMax = std::max(tintMax, tint[i]);
+        }
+        for (int i = 0; i < 3; i++) {
+            cb.tint[i] = tintMax > 0.0f ? tint[i] / tintMax : 1.0f;
+        }
         ModernUpdateBuffer(mModernGrassCb.Get(), &cb, sizeof(cb));
 
         // 1. Top-down map of the ground
@@ -1879,6 +2010,7 @@ void GfxRenderingAPIDX11::ModernEndWorld(const ModernSceneParams& params, const 
     TextureData& fbTex = mTextures[fb.texture_id];
     if (!view.valid || fb.render_target_view == nullptr || fbTex.texture == nullptr ||
         (aoStrength <= 0.0f && bloomIntensity <= 0.0f && gradeAmount <= 0.0f && sharpen <= 0.0f &&
+         params.reflect[0] <= 0.0f && params.reflect[1] <= 0.0f &&
          vignette <= 0.0f)) {
         ModernResetStateCache();
         return;
@@ -1940,6 +2072,11 @@ void GfxRenderingAPIDX11::ModernEndWorld(const ModernSceneParams& params, const 
     cb.misc[0] = sharpen;
     cb.misc[1] = (float)aoWidth;
     cb.misc[2] = (float)aoHeight;
+    const bool doReflect = hasDepth && (params.reflect[0] > 0.0f || params.reflect[1] > 0.0f);
+    cb.ssr[0] = doReflect ? std::clamp(params.reflect[0], 0.0f, 1.0f) : 0.0f;
+    cb.ssr[1] = doReflect ? std::clamp(params.reflect[1], 0.0f, 1.0f) : 0.0f;
+    cb.ssr[2] = (float)aoWidth;
+    cb.ssr[3] = (float)aoHeight;
     ModernUpdateBuffer(mModernPostCb.Get(), &cb, sizeof(cb));
 
     // Shared state of the full-screen passes; the depth buffer is unbound so it can be read
@@ -2019,14 +2156,26 @@ void GfxRenderingAPIDX11::ModernEndWorld(const ModernSceneParams& params, const 
         }
     }
 
+    if (doReflect) {
+        ModernEnsureTarget(mModernReflect, aoWidth, aoHeight, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        setTarget(mModernReflect);
+        bind(mModernScene.srv.Get(), depthSrv, nullptr, nullptr);
+        ModernFullscreenPass(mModernReflectPs[msaa ? 1 : 0].Get(), nullptr, mModernBlendOpaque.Get());
+        unbind();
+    }
+
     // Composite back into the frame
     mContext->OMSetRenderTargets(1, fb.render_target_view.GetAddressOf(), nullptr);
     D3D11_VIEWPORT vp = { 0.0f, 0.0f, (float)width, (float)height, 0.0f, 1.0f };
     mContext->RSSetViewports(1, &vp);
     bind(mModernScene.srv.Get(), depthSrv, doAo ? mModernAo[0].srv.Get() : nullptr,
          bloomIntensity > 0.0f ? mModernBloom[0].srv.Get() : nullptr);
+    ID3D11ShaderResourceView* reflSrv = doReflect ? mModernReflect.srv.Get() : nullptr;
+    mContext->PSSetShaderResources(4, 1, &reflSrv);
     ModernFullscreenPass(mModernCompositePs[msaa ? 1 : 0].Get(), nullptr, mModernBlendOpaque.Get());
     unbind();
+    reflSrv = nullptr;
+    mContext->PSSetShaderResources(4, 1, &reflSrv);
 
     ModernRestoreTarget();
     ModernResetStateCache();
