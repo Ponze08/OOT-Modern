@@ -43,6 +43,7 @@ struct TextureData {
     uint32_t width;
     uint32_t height;
     bool linear_filtering;
+    uint8_t modern_class = 0; // modern renderer material class (ModernTextureClass)
 };
 
 struct FramebufferDX11 {
@@ -123,7 +124,10 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     bool ModernSupported() override;
     void ModernBeginWorld(const ModernSceneParams& params, const float* casters, size_t numCasters) override;
     void ModernEndWorld(const ModernSceneParams& params, const ModernViewInfo& view) override;
-    void ModernOpaqueEnd(const ModernSceneParams& params, const ModernViewInfo& view) override;
+    void ModernOpaqueEnd(const ModernSceneParams& params, const ModernViewInfo& view, const float* foliage,
+                         size_t numFoliage) override;
+    void ModernSetView(const ModernSceneParams& params, const ModernViewInfo& view) override;
+    uint8_t ModernTextureClass(uint32_t textureId) override;
     void ModernSetGround(const float* vertices, size_t numTriangles) override;
     bool ModernSetTextureQuality(int quality) override;
 
@@ -273,6 +277,14 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     Microsoft::WRL::ComPtr<ID3D11DepthStencilView> mModernMapDsv;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> mModernDepthCopy;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> mModernDepthCopySrv;
+    // Foliage: view constants for wind sway in the world vertex shaders, leaves on tree crowns
+    Microsoft::WRL::ComPtr<ID3D11Buffer> mModernViewCb;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> mModernLeafCb;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> mModernLeafTris;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> mModernLeafTrisSrv;
+    size_t mModernLeafTrisCapacity = 0;
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> mModernLeafVs[2];
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernLeafPs;
 };
 
 std::string gfx_direct3d_common_build_shader(size_t& numFloats, const CCFeatures& cc_features,

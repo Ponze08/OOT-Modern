@@ -49,8 +49,8 @@ float4 grayscale : GRAYSCALE;
 @if(o_modern)
     float3 worldPos : MODERNPOS;
     @{update_floats(3)}
-    float3 worldNormal : MODERNNRM;
-    @{update_floats(3)}
+    float4 worldNormal : MODERNNRM;
+    @{update_floats(4)}
 @end
 };
 
@@ -83,7 +83,7 @@ float random(in float3 value) {
 // Original author: ArthurCarvalho
 // Based on GLSL implementation by twinaphex, mupen64plus-libretro project.
 
-@if(o_three_point_filtering && (o_textures[0] || o_textures[1]))
+@if((o_three_point_filtering || o_modern) && (o_textures[0] || o_textures[1]))
 cbuffer PerDrawCB : register(b1) {
     struct {
         uint width;
@@ -91,6 +91,9 @@ cbuffer PerDrawCB : register(b1) {
         bool linear_filtering;
     } textures[2];
 }
+@end
+
+@if(o_three_point_filtering && (o_textures[0] || o_textures[1]))
 
 #define TEX_OFFSET(tex, tSampler, texCoord, off, texSize) tex.Sample(tSampler, texCoord - off / texSize)
 
@@ -127,6 +130,65 @@ cbuffer ModernCB : register(b3) {
     float4 m_water[16];    // water surfaces of the scene near the camera: min x, min z, max x, max z
     float4 m_waterY[4];    // their heights
     float4 m_waterInfo;    // x count
+    float4 m_pointPos[8];  // point lights (torches, fires): xyz, w radius
+    float4 m_pointColor[8];
+    float4 m_pointInfo;    // x count
+    float4 m_debug;        // x: tint foliage (QA)
+}
+
+// View of the pass for the vertex shaders (wind sway of leaves)
+cbuffer ModernViewCB : register(b4) {
+    float4 mv_clipRow[4]; // world -> clip
+    float4 mv_wind;       // x, z: wind direction; y: sway in world units; w: time
+}
+
+float ModernHash(float2 p) {
+    p = frac(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return frac(p.x * p.y);
+}
+
+float ModernNoise(float2 p) {
+    float2 i = floor(p);
+    float2 f = frac(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    return lerp(lerp(ModernHash(i), ModernHash(i + float2(1.0, 0.0)), u.x),
+                lerp(ModernHash(i + float2(0.0, 1.0)), ModernHash(i + float2(1.0, 1.0)), u.x), u.y);
+}
+
+// Magnified textures are reconstructed with a Catmull-Rom filter (sharper than bilinear, smooth cut-out edges);
+// minified ones keep the mipmapped, anisotropic sampling
+float4 ModernSampleSharp(Texture2D tex, SamplerState smp, float2 uv, bool linearFilter) {
+    float4 regular = tex.Sample(smp, uv);
+    uint w, h;
+    tex.GetDimensions(w, h);
+    float2 size = float2(w, h);
+    float2 footprint = max(abs(ddx(uv * size)), abs(ddy(uv * size)));
+    float texelsPerPixel = max(footprint.x, footprint.y);
+    if (!linearFilter || texelsPerPixel > 0.9) {
+        return regular;
+    }
+    float2 samplePos = uv * size;
+    float2 tp1 = floor(samplePos - 0.5) + 0.5;
+    float2 f = samplePos - tp1;
+    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    float2 w3 = f * f * (-0.5 + 0.5 * f);
+    float2 w12 = w1 + w2;
+    float2 tp0 = (tp1 - 1.0) / size;
+    float2 tp3 = (tp1 + 2.0) / size;
+    float2 tp12 = (tp1 + w2 / w12) / size;
+    float4 r = tex.SampleLevel(smp, float2(tp0.x, tp0.y), 0) * w0.x * w0.y;
+    r += tex.SampleLevel(smp, float2(tp12.x, tp0.y), 0) * w12.x * w0.y;
+    r += tex.SampleLevel(smp, float2(tp3.x, tp0.y), 0) * w3.x * w0.y;
+    r += tex.SampleLevel(smp, float2(tp0.x, tp12.y), 0) * w0.x * w12.y;
+    r += tex.SampleLevel(smp, float2(tp12.x, tp12.y), 0) * w12.x * w12.y;
+    r += tex.SampleLevel(smp, float2(tp3.x, tp12.y), 0) * w3.x * w12.y;
+    r += tex.SampleLevel(smp, float2(tp0.x, tp3.y), 0) * w0.x * w3.y;
+    r += tex.SampleLevel(smp, float2(tp12.x, tp3.y), 0) * w12.x * w3.y;
+    r += tex.SampleLevel(smp, float2(tp3.x, tp3.y), 0) * w3.x * w3.y;
+    return lerp(saturate(r), regular, smoothstep(0.6, 0.9, texelsPerPixel));
 }
 
 Texture2D<float> g_shadowMap : register(t6);
@@ -208,9 +270,11 @@ float3 ModernWater(float3 base, inout float alpha, float3 P, float3 V) {
 // base: the original colour (texture, vertex colour and combiner). Unlit (pre-lit) geometry gains sun, sky and
 // shadows relative to an average lighting; lit geometry (characters) already has the game's vertex lighting, so
 // only the difference made by shadows and surface relief is applied.
-float3 ModernLight(float3 base, float3 P, float3 N, float3 Nv, float3 faceN, float3 V, bool lit) {
+float3 ModernLight(float3 base, float3 P, float3 N, float3 Nv, float3 faceN, float3 V, bool lit, float foliage) {
     float3 L = m_sunDir.xyz;
     float ndl = dot(N, L);
+    // Leaves: softer wrap-around light
+    ndl = lerp(ndl, ndl * 0.5 + 0.5, foliage * 0.6);
     float shadow = lerp(1.0, ModernShadow(P, faceN), m_sunColor.a);
     float3 sky = lerp(m_groundColor.rgb, m_skyColor.rgb, saturate(N.y * 0.5 + 0.5));
     float3 sun = m_sunColor.rgb;
@@ -222,14 +286,31 @@ float3 ModernLight(float3 base, float3 P, float3 N, float3 Nv, float3 faceN, flo
         reference = (m_skyColor.rgb + m_groundColor.rgb) * 0.5 + sun * 0.75;
     }
     float3 ratio = lightNow / max(reference, 0.04);
+    // Characters keep the game's own shading: shadows darken them, nothing over-brightens them
+    ratio = lit ? clamp(ratio, 0.5, 1.15) : ratio;
     float3 c = base * lerp(float3(1.0, 1.0, 1.0), ratio, m_lighting.x);
 
     float3 H = normalize(L + V);
-    float spec = pow(saturate(dot(N, H)), 40.0) * saturate(ndl * 3.0) * shadow;
+    float spec = pow(saturate(dot(N, H)), 40.0) * saturate(ndl * 3.0) * shadow * (lit ? 0.25 : 1.0) * (1.0 - foliage);
     float fres = pow(1.0 - saturate(dot(N, V)), 5.0);
     c += sun * spec * m_lighting.z * (0.25 + 0.75 * fres) * (0.4 + dot(base, float3(0.3, 0.4, 0.3)));
     if (lit) {
-        c += sky * fres * m_lighting.w * (0.4 + 0.6 * shadow);
+        c += sky * fres * m_lighting.w * 0.6 * (0.4 + 0.6 * shadow);
+    }
+    // Sunlight through leaves when looking towards the sun
+    c += base * sun * pow(saturate(dot(-V, L)), 3.0) * 0.8 * shadow * foliage;
+
+    // Point lights of the scene (torches, fires, lamps) on the pre-lit world; characters get them from the game
+    if (!lit) {
+        int lights = (int)m_pointInfo.x;
+        [loop] for (int i = 0; i < lights; i++) {
+            float3 d = m_pointPos[i].xyz - P;
+            float dist = length(d);
+            float att = saturate(1.0 - dist / max(m_pointPos[i].w, 1.0));
+            att *= att;
+            float nl = saturate(dot(N, d / max(dist, 0.001)) * 0.8 + 0.2);
+            c += base * m_pointColor[i].rgb * att * nl * 1.3;
+        }
     }
     // Soft shoulder instead of clipping bright surfaces
     c = c < 0.8 ? c : 0.8 + 0.2 * (1.0 - exp(-(c - 0.8) * 5.0));
@@ -268,7 +349,7 @@ PSInput VSMain(
 @end
 @if(o_modern)
     , float3 worldPos : MODERNPOS
-    , float3 worldNormal : MODERNNRM
+    , float4 worldNormal : MODERNNRM
 @end
 ) {
     PSInput result;
@@ -307,6 +388,18 @@ PSInput VSMain(
     @if(o_modern)
         result.worldPos = worldPos;
         result.worldNormal = worldNormal;
+        if (worldNormal.w > 0.5 && mv_wind.y > 0.0) {
+            // Leaves sway in the wind: the position is recomputed with the pass's view
+            float t = mv_wind.w;
+            float phase = dot(worldPos.xz, float2(0.021, 0.017)) + worldPos.y * 0.013;
+            float sway = sin(t * 1.7 + phase) * 0.6 + sin(t * 3.1 + phase * 2.3) * 0.25 + sin(t * 7.0 + phase * 5.0) * 0.15;
+            float amount = worldNormal.w < 1.5 ? 1.0 : 0.45; // gentler when only probably leaves
+            float3 offset = float3(mv_wind.x, sin(t * 2.3 + phase * 1.7) * 0.3, mv_wind.z) * sway * mv_wind.y * amount;
+            float4 p = float4(worldPos + offset, 1.0);
+            result.position = float4(dot(mv_clipRow[0], p), dot(mv_clipRow[1], p), dot(mv_clipRow[2], p),
+                                     dot(mv_clipRow[3], p));
+            result.worldPos = p.xyz;
+        }
     @end
 
     return result;
@@ -383,7 +476,11 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
                     @end
                 }
             @else
-                float4 texVal@{i} = g_texture@{i}.Sample(g_sampler@{i}, tc@{i});
+                @if(o_modern && !o_masks[i])
+                    float4 texVal@{i} = ModernSampleSharp(g_texture@{i}, g_sampler@{i}, tc@{i}, textures[@{i}].linear_filtering);
+                @else
+                    float4 texVal@{i} = g_texture@{i}.Sample(g_sampler@{i}, tc@{i});
+                @end
                 @if(o_masks[i])
                     @if(o_blend[i])
                         float4 blendVal@{i} = g_textureBlend@{i}.Sample(g_sampler@{i}, tc@{i});
@@ -456,11 +553,13 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
         float mFaceLen = length(mFaceN);
         mFaceN = mFaceLen > 1e-10 ? mFaceN / mFaceLen : mV;
         mFaceN = dot(mFaceN, mV) < 0.0 ? -mFaceN : mFaceN;
-        float mVnLen = length(input.worldNormal);
+        float mVnLen = length(input.worldNormal.xyz);
         bool mLit = mVnLen > 0.5;
-        float3 mNv = mLit ? input.worldNormal / mVnLen : mFaceN;
+        float3 mNv = mLit ? input.worldNormal.xyz / mVnLen : mFaceN;
         mNv = (mLit && dot(mNv, mV) < -0.2) ? -mNv : mNv;
         float3 mN = mNv;
+        float mFoliage = 0.0;
+        float mDetailShade = 1.0;
         @if(o_textures[0])
         {
             // Surface relief from the texture's luminance used as a height map (no tangents needed)
@@ -477,16 +576,37 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
             float2 mDhDuv = float2(mHr - mHl, mHu - mHd) * 0.5 * mTs;
             float mDhdx = dot(mDhDuv, ddx(mUv));
             float mDhdy = dot(mDhDuv, ddy(mUv));
+            // Fine detail where a texel covers several pixels, stronger on rough (contrasted) textures
+            float2 mFoot = max(abs(ddx(mUv * mTs)), abs(ddy(mUv * mTs)));
+            float mMag = saturate((1.0 / max(max(mFoot.x, mFoot.y), 0.0001) - 2.0) / 5.0);
+            float mRough = saturate((abs(mHr - mHl) + abs(mHu - mHd)) * 5.0);
+            float mDetail = ModernNoise(mUv * mTs * 3.0) * 0.6 + ModernNoise(mUv * mTs * 7.3) * 0.4;
+            float mDetailAmount = mLit ? 0.0 : mMag * (0.25 + 0.75 * mRough);
+            mDhdx += ddx(mDetail) * 0.5 * mDetailAmount;
+            mDhdy += ddy(mDetail) * 0.5 * mDetailAmount;
+            mDetailShade = 1.0 + (mDetail - 0.5) * 0.2 * mDetailAmount;
             float3 mR1 = cross(mDpdy, mN);
             float3 mR2 = cross(mN, mDpdx);
             float mDet = dot(mDpdx, mR1);
             float3 mGrad = sign(mDet) * (mDhdx * mR1 + mDhdy * mR2);
-            float3 mBumped = abs(mDet) * mN - m_lighting.y * mGrad;
+            float3 mBumped = abs(mDet) * mN - (mLit ? 0.0 : m_lighting.y) * mGrad;
             float mBumpedLen = length(mBumped);
             mN = mBumpedLen > 1e-10 ? mBumped / mBumpedLen : mN;
         }
         @end
-        texel.rgb = ModernLight(texel.rgb, mP, mN, mNv, mFaceN, mV, mLit);
+        // Leaves (see-through green textures): soft rounded lighting and light through the leaves
+        // Green, including the blue-green of pines; greys, rock and wood are not
+        bool mGreen = texel.g > texel.r * 1.05 && texel.g >= texel.b * 0.9;
+        mFoliage = (!mLit && (input.worldNormal.w > 0.5 && input.worldNormal.w < 1.5 ||
+                              input.worldNormal.w > 2.5 && mGreen)) ? 1.0 : 0.0;
+        mN = normalize(lerp(mN, normalize(mN + float3(0.0, 0.8, 0.0)), mFoliage * 0.5));
+        texel.rgb = ModernLight(texel.rgb * mDetailShade, mP, mN, mNv, mFaceN, mV, mLit, mFoliage);
+        if (m_debug.x > 0.5) {
+            // QA: leaves pink (orange when only confirmed by colour); rejected candidates cyan
+            texel.rgb = mFoliage > 0.5 ? (input.worldNormal.w < 1.5 ? float3(1.0, 0.1, 0.6) : float3(1.0, 0.55, 0.0))
+                        : input.worldNormal.w > 2.5 ? float3(0.1, 0.9, 1.0)
+                        : texel.rgb;
+        }
         @if(o_alpha && !o_texture_edge)
             if (ModernWaterMask(mP, mFaceN) > 0.5) {
                 float mAlpha = texel.a;

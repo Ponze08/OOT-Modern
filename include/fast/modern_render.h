@@ -35,6 +35,11 @@ typedef struct ModernSceneParams {
     float water[16][4];   // water surfaces near the camera: min x, min z, max x, max z
     float waterY[4][4];   // their heights (16 values)
     float waterInfo[4];   // x: number of water surfaces, y..w: unused
+    float pointPos[8][4]; // point lights near the camera (torches, fires): x, y, z, radius
+    float pointColor[8][4];
+    float pointInfo[4];   // x: number of point lights
+    float foliage[4];     // x: leaves on tree crowns (0 off), y: wind sway (world units), z, w: unused
+    float debug[4];       // x: 1 tints surfaces recognised as foliage (QA only)
 } ModernSceneParams;
 
 #define MODERN_WORLD_BEGIN 1

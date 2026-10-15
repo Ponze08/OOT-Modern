@@ -91,8 +91,16 @@ class GfxRenderingAPI {
     // Applies the screen-space effects to the current render target.
     virtual void ModernEndWorld(const ModernSceneParams& params, const ModernViewInfo& view) {
     }
-    // After the opaque world geometry: procedural grass.
-    virtual void ModernOpaqueEnd(const ModernSceneParams& params, const ModernViewInfo& view) {
+    // After the opaque world geometry: procedural grass and leaves (foliage: 9 floats per triangle, previous pass).
+    virtual void ModernOpaqueEnd(const ModernSceneParams& params, const ModernViewInfo& view, const float* foliage,
+                                 size_t numFoliage) {
+    }
+    // The 3D view of the pass is known (first world triangle): world shaders can recompute positions (wind sway).
+    virtual void ModernSetView(const ModernSceneParams& params, const ModernViewInfo& view) {
+    }
+    // Material class of an uploaded texture: 0 = other, 1 = foliage (green with see-through parts).
+    virtual uint8_t ModernTextureClass(uint32_t textureId) {
+        return 0;
     }
     // Ground triangles of the scene (12 floats each: x, y, z, grass flag per vertex).
     virtual void ModernSetGround(const float* vertices, size_t numTriangles) {

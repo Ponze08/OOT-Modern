@@ -2144,6 +2144,37 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         mModernView.viewport[2] = (int)mRenderingState.viewport.width;
         mModernView.viewport[3] = (int)mRenderingState.viewport.height;
         mModernView.valid = true;
+        mRapi->ModernSetView(mModernParams, mModernView);
+    }
+
+    // Foliage: see-through textures that end up green (their own colour, or a grey texture tinted green by the
+    // primitive, environment or vertex colours) are leaves: they sway, cast shadows and grow 3D leaves
+    float modernMaterial = 0.0f;
+    const uint8_t textureClass = (modern && comb->usedTextures[0] && mRenderingState.mTextures[0] != nullptr)
+                                     ? mRapi->ModernTextureClass(mRenderingState.mTextures[0]->second.texture_id)
+                                     : 0;
+    auto isGreen = [](const RGBA& c) { return c.g > c.r * 1.05f && c.g > c.b * 1.1f && c.g > 24; };
+    RGBA shadeAvg = { (uint8_t)((v1->color.r + v2->color.r + v3->color.r) / 3),
+                      (uint8_t)((v1->color.g + v2->color.g + v3->color.g) / 3),
+                      (uint8_t)((v1->color.b + v2->color.b + v3->color.b) / 3), 255 };
+    const bool greenTint = isGreen(mRdp->prim_color) || isGreen(mRdp->env_color) ||
+                           ((mRsp->geometry_mode & G_LIGHTING) == 0 && isGreen(shadeAvg));
+    // Flat-on-the-ground cut-outs (path edges, decals) are never leaves
+    const float e1[3] = { v2->wx - v1->wx, v2->wy - v1->wy, v2->wz - v1->wz };
+    const float e2[3] = { v3->wx - v1->wx, v3->wy - v1->wy, v3->wz - v1->wz };
+    const float fn[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+    const float fnLen = sqrtf(fn[0] * fn[0] + fn[1] * fn[1] + fn[2] * fn[2]);
+    const bool floorLike = fnLen > 0.0f && fabsf(fn[1]) > 0.92f * fnLen;
+    if (modern && (use_alpha || alpha_threshold) && (textureClass & 1) && !floorLike &&
+        (textureClass & (2 | 4 | 8))) {
+        // 1: certainly leaves (green texture or grey tinted green); 3: probably (grey or olive texture): the
+        // shaders confirm it from the colour actually drawn
+        modernMaterial = ((textureClass & 2) || ((textureClass & 4) && greenTint)) ? 1.0f : 3.0f;
+        for (int i = 0; i < 3; i++) {
+            const float p[3] = { v_arr[i]->wx, v_arr[i]->wy, v_arr[i]->wz };
+            mModernFoliage.insert(mModernFoliage.end(), p, p + 3);
+            mModernCasters.insert(mModernCasters.end(), p, p + 3);
+        }
     }
 
     for (int i = 0; i < 3; i++) {
@@ -2326,6 +2357,8 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
             mBufVbo[mBufVboLen++] = v_arr[i]->nx;
             mBufVbo[mBufVboLen++] = v_arr[i]->ny;
             mBufVbo[mBufVboLen++] = v_arr[i]->nz;
+            // 0 = other, 1 = leaves, 3 = probably leaves
+            mBufVbo[mBufVboLen++] = modernMaterial;
         }
 
         // struct RGBA *color = &v_arr[i]->color;
@@ -5050,6 +5083,8 @@ void Interpreter::ModernWorldBegin(const ModernSceneParams* params) {
     // Shadows come from the previous pass's geometry: one frame of latency instead of a second display list pass
     std::swap(mModernCasters, mModernCastersPrev);
     mModernCasters.clear();
+    std::swap(mModernFoliage, mModernFoliagePrev);
+    mModernFoliage.clear();
     mRapi->ModernBeginWorld(mModernParams, mModernCastersPrev.data(), mModernCastersPrev.size() / 9);
     ModernInvalidateState();
 }
@@ -5059,7 +5094,7 @@ void Interpreter::ModernWorldOpaqueEnd() {
     if (!mModernWorld || !mModernView.valid) {
         return;
     }
-    mRapi->ModernOpaqueEnd(mModernParams, mModernView);
+    mRapi->ModernOpaqueEnd(mModernParams, mModernView, mModernFoliagePrev.data(), mModernFoliagePrev.size() / 9);
     ModernInvalidateState();
 }
 
