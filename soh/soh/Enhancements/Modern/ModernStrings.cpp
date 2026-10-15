@@ -162,6 +162,9 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
       "of day and weather. The horizon uses the scene's fog colour.",
       "Un nuovo cielo all'aperto con nuvole in movimento, bagliore del sole, tramonti, luna e stelle, che segue\n"
       "l'ora del giorno e il meteo del gioco. L'orizzonte usa il colore della nebbia della scena." },
+    { "Foliage", "Fogliame" },
+    { "Tree crowns and bushes get 3D leaves, sway in the wind, let the sun shine through and cast shadows.",
+      "Chiome e cespugli ricevono foglie 3D, ondeggiano al vento, lasciano passare il sole e fanno ombra." },
     { "Screens", "Schermate" },
     { "Modern Start and Title Screen", "Avvio e titolo moderni" },
     { "Skips the boot logos, shows the OOT Modern splash and a new start prompt on the title screen.\n"

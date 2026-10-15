@@ -140,9 +140,10 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
         p->groundColor[i] = Channel(lights.ambientColor[i], 0.7f);
         p->fogColor[i] = Channel(lights.fogColor[i], 1.0f);
     }
-    // Shadow darkness: full sun outdoors, fainter under the moon, none indoors
+    // Shadow darkness: full sun outdoors, fainter under the moon; indoors the room's main light casts soft shadows
+    // when it comes from above
     const bool sunUp = l1.y >= l2.y;
-    p->sunColor[3] = outdoors ? (sunUp ? 0.85f : 0.55f) : 0.0f;
+    p->sunColor[3] = outdoors ? (sunUp ? 0.85f : 0.55f) : (dir[1] > 0.3f ? 0.5f : 0.0f);
 
     const float time = play->gameplayFrames / 20.0f;
     p->eye[0] = play->view.eye.x;
@@ -160,7 +161,7 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
 
     const int fx = std::clamp(CVarGetInteger(CVAR_MODERN_FX_LEVEL, 0), 0, 2);
     const bool relief = CVarGetInteger(CVAR_MODERN_RENDER_RELIEF, 1) != 0;
-    p->lighting[0] = outdoors ? 0.9f : 0.6f;
+    p->lighting[0] = outdoors ? 0.9f : 0.75f;
     p->lighting[1] = relief ? 4.0f : 0.0f;
     p->lighting[2] = 0.35f;
     p->lighting[3] = 0.3f;
@@ -177,7 +178,7 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
     const int shadows = std::clamp(CVarGetInteger(CVAR_MODERN_RENDER_SHADOWS, 1), 0, 2);
     p->extra[0] = (float)shadows;
     p->extra[1] = kVignette[fx];
-    p->extra[2] = 38.0f;
+    p->extra[2] = outdoors ? 38.0f : 55.0f;
     p->extra[3] = 2600.0f;
 
     Player* player = GET_PLAYER(play);
@@ -198,6 +199,11 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
     p->grass[0] = (float)grass;
     p->grass[1] = 11.0f;
     p->grass[2] = grass >= 2 ? 1000.0f : 800.0f;
+
+    // Leaves: 3D leaves on tree crowns and wind sway of the foliage (gentler indoors)
+    p->foliage[0] = CVarGetInteger(CVAR_MODERN_RENDER_FOLIAGE, 1) != 0 ? 1.0f : 0.0f;
+    p->foliage[1] = p->foliage[0] > 0.0f ? (outdoors ? 1.2f + p->wind[2] * 4.0f : 0.5f) : 0.0f;
+    p->debug[0] = (float)CVarGetInteger(CVAR_MODERN_RENDER_DEBUG, 0);
 
     sProceduralSky = CVarGetInteger(CVAR_MODERN_RENDER_SKY, 1) != 0 && outdoors &&
                      play->skyboxId == SKYBOX_NORMAL_SKY && !env.skyboxDisabled;
@@ -248,8 +254,49 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
     }
     p->waterInfo[0] = (float)count;
 
+    // Point lights of the scene near the camera (torches, fires, lamps): the renderer lights the pre-lit world
+    // with them; characters already receive them from the game
+    struct NearLight {
+        float distance;
+        const LightPoint* light;
+    };
+    NearLight nearLights[8];
+    int lightCount = 0;
+    for (const LightNode* node = lights.listHead; node != nullptr; node = node->next) {
+        const LightInfo* info = node->info;
+        if (info == nullptr || info->type == LIGHT_DIRECTIONAL) {
+            continue;
+        }
+        const LightPoint& lp = info->params.point;
+        if (lp.radius <= 0 || (lp.color[0] | lp.color[1] | lp.color[2]) == 0) {
+            continue;
+        }
+        const float dx = lp.x - p->eye[0], dy = lp.y - p->eye[1], dz = lp.z - p->eye[2];
+        const NearLight entry = { dx * dx + dy * dy + dz * dz, &lp };
+        if (lightCount < 8) {
+            nearLights[lightCount++] = entry;
+        } else {
+            NearLight* farthest = std::max_element(
+                nearLights, nearLights + lightCount, [](const NearLight& a, const NearLight& b) { return a.distance < b.distance; });
+            if (entry.distance < farthest->distance) {
+                *farthest = entry;
+            }
+        }
+    }
+    for (int i = 0; i < lightCount; i++) {
+        const LightPoint& lp = *nearLights[i].light;
+        p->pointPos[i][0] = (float)lp.x;
+        p->pointPos[i][1] = (float)lp.y;
+        p->pointPos[i][2] = (float)lp.z;
+        p->pointPos[i][3] = (float)lp.radius;
+        for (int c = 0; c < 3; c++) {
+            p->pointColor[i][c] = lp.color[c] / 255.0f;
+        }
+    }
+    p->pointInfo[0] = (float)lightCount;
+
     // Same conditions the renderer uses to draw the shadow map
-    sRealShadows = shadows > 0 && outdoors && p->sunDir[1] > 0.08f && p->sunColor[3] > 0.0f;
+    sRealShadows = shadows > 0 && p->sunDir[1] > 0.08f && p->sunColor[3] > 0.0f;
 }
 
 void OnPlayDrawBegin() {

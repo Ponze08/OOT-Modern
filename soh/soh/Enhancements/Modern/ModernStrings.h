@@ -83,6 +83,8 @@ enum class Str : uint16_t {
     RenderGrassDense,
     RenderSky,
     RenderSkyTooltip,
+    RenderFoliage,
+    RenderFoliageTooltip,
     SectionScreens,
     FrontendTitle,
     FrontendTitleTooltip,

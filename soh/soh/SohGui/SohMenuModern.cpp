@@ -197,6 +197,11 @@ void SohMenu::AddMenuModern() {
                      .DefaultIndex(1)
                      .LabelPosition(LabelPositions::Far)
                      .ComponentAlignment(ComponentAlignments::Right));
+    AddWidget(path, "Foliage", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_RENDER_FOLIAGE)
+        .RaceDisable(false)
+        .PreFunc(LocalizedRender(Str::RenderFoliage, Str::RenderFoliageTooltip, true))
+        .Options(CheckboxOptions().DefaultValue(true));
     AddWidget(path, "Dynamic Sky", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_MODERN_RENDER_SKY)
         .RaceDisable(false)
