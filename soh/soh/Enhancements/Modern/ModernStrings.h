@@ -85,6 +85,8 @@ enum class Str : uint16_t {
     RenderSkyTooltip,
     RenderFoliage,
     RenderFoliageTooltip,
+    RenderReflections,
+    RenderReflectionsTooltip,
     SectionScreens,
     FrontendTitle,
     FrontendTitleTooltip,

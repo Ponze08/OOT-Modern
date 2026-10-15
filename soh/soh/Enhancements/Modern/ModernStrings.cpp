@@ -165,6 +165,9 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
     { "Foliage", "Fogliame" },
     { "Tree crowns and bushes get 3D leaves, sway in the wind, let the sun shine through and cast shadows.",
       "Chiome e cespugli ricevono foglie 3D, ondeggiano al vento, lasciano passare il sole e fanno ombra." },
+    { "Reflections", "Riflessi" },
+    { "Real-time reflections on polished floors (marble, ice, crystal) and on wet ground when it rains.",
+      "Riflessi in tempo reale sui pavimenti lucidi (marmo, ghiaccio, cristallo) e sul terreno bagnato quando piove." },
     { "Screens", "Schermate" },
     { "Modern Start and Title Screen", "Avvio e titolo moderni" },
     { "Skips the boot logos, shows the OOT Modern splash and a new start prompt on the title screen.\n"

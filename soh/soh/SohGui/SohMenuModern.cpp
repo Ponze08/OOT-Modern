@@ -202,6 +202,11 @@ void SohMenu::AddMenuModern() {
         .RaceDisable(false)
         .PreFunc(LocalizedRender(Str::RenderFoliage, Str::RenderFoliageTooltip, true))
         .Options(CheckboxOptions().DefaultValue(true));
+    AddWidget(path, "Reflections", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_RENDER_REFLECTIONS)
+        .RaceDisable(false)
+        .PreFunc(LocalizedRender(Str::RenderReflections, Str::RenderReflectionsTooltip, true))
+        .Options(CheckboxOptions().DefaultValue(true));
     AddWidget(path, "Dynamic Sky", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_MODERN_RENDER_SKY)
         .RaceDisable(false)

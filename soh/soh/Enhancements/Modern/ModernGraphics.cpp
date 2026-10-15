@@ -23,7 +23,7 @@ struct ManagedSetting {
 
 // Every value here is a visual option already exposed in Settings > Graphics, Enhancements > Graphics or the
 // OOT Modern page (visual effects level and modern renderer).
-const std::array<ManagedSetting, 18> kSettings = { {
+const std::array<ManagedSetting, 19> kSettings = { {
     { CVAR_SETTING("InterpolationFPS"), false, 20.0f, 60.0f, 60.0f },
     { CVAR_SETTING("MatchRefreshRate"), false, 0.0f, 0.0f, 1.0f },
     { CVAR_MSAA_VALUE, false, 1.0f, 4.0f, 4.0f },
@@ -42,6 +42,7 @@ const std::array<ManagedSetting, 18> kSettings = { {
     { CVAR_MODERN_RENDER_GRASS, false, 0.0f, 1.0f, 2.0f },
     { CVAR_MODERN_RENDER_SKY, false, 0.0f, 1.0f, 1.0f },
     { CVAR_MODERN_RENDER_FOLIAGE, false, 0.0f, 1.0f, 1.0f },
+    { CVAR_MODERN_RENDER_REFLECTIONS, false, 0.0f, 1.0f, 1.0f },
 } };
 
 std::string BackupName(const char* cvar) {

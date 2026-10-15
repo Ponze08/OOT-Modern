@@ -97,6 +97,34 @@ void UploadGround(PlayState* play) {
     gfx_modern_set_ground(data.data(), data.size() / 12);
 }
 
+// How much polished floors reflect in each scene (marble, ice, crystal); other interiors get a faint sheen
+float FloorShine(s16 scene, bool outdoors) {
+    switch (scene) {
+        case SCENE_TEMPLE_OF_TIME:
+            return 0.5f;
+        case SCENE_ICE_CAVERN:
+            return 0.45f;
+        case SCENE_CHAMBER_OF_THE_SAGES:
+            return 0.4f;
+        case SCENE_GANONS_TOWER:
+        case SCENE_INSIDE_GANONS_CASTLE:
+        case SCENE_GREAT_FAIRYS_FOUNTAIN_MAGIC:
+        case SCENE_GREAT_FAIRYS_FOUNTAIN_SPELLS:
+        case SCENE_FAIRYS_FOUNTAIN:
+            return 0.35f;
+        case SCENE_WATER_TEMPLE:
+            return 0.3f;
+        case SCENE_CASTLE_COURTYARD_ZELDA:
+        case SCENE_ZORAS_DOMAIN:
+        case SCENE_ZORAS_FOUNTAIN:
+            return 0.25f;
+        case SCENE_FOREST_TEMPLE:
+            return 0.15f;
+        default:
+            return outdoors ? 0.0f : 0.08f;
+    }
+}
+
 void FillParams(PlayState* play, ModernSceneParams* p) {
     const EnvironmentContext& env = play->envCtx;
     const LightContext& lights = play->lightCtx;
@@ -204,6 +232,12 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
     p->foliage[0] = CVarGetInteger(CVAR_MODERN_RENDER_FOLIAGE, 1) != 0 ? 1.0f : 0.0f;
     p->foliage[1] = p->foliage[0] > 0.0f ? (outdoors ? 1.2f + p->wind[2] * 4.0f : 0.5f) : 0.0f;
     p->debug[0] = (float)CVarGetInteger(CVAR_MODERN_RENDER_DEBUG, 0);
+
+    // Reflections: polished floors, and the ground outdoors while it rains
+    if (CVarGetInteger(CVAR_MODERN_RENDER_REFLECTIONS, 1) != 0) {
+        p->reflect[0] = FloorShine(play->sceneNum, outdoors);
+        p->reflect[1] = (outdoors && env.unk_EE[1] != 0) ? 0.7f : 0.0f;
+    }
 
     sProceduralSky = CVarGetInteger(CVAR_MODERN_RENDER_SKY, 1) != 0 && outdoors &&
                      play->skyboxId == SKYBOX_NORMAL_SKY && !env.skyboxDisabled;
