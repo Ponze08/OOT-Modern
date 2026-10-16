@@ -284,11 +284,17 @@ float3 ModernLight(float3 base, float3 P, float3 N, float3 Nv, float3 faceN, flo
     if (lit) {
         reference = lerp(m_groundColor.rgb, m_skyColor.rgb, saturate(Nv.y * 0.5 + 0.5)) + sun * saturate(dot(Nv, L));
     } else {
-        reference = (m_skyColor.rgb + m_groundColor.rgb) * 0.5 + sun * 0.75;
+        // Pre-lit scenery already carries its sky light: the reference uses the same sky term for this facing
+        // (ground facing up no longer gets the full sky-over-ground boost on top of its baked brightness).
+        float3 skyRef = lerp(m_groundColor.rgb, m_skyColor.rgb, saturate(faceN.y * 0.35 + 0.5));
+        reference = skyRef + sun * 0.75;
     }
     float3 ratio = lightNow / max(reference, 0.04);
     // Characters keep the game's own shading: shadows darken them, nothing over-brightens them
     ratio = actor ? clamp(ratio, 0.5, 1.15) : ratio;
+    // Very light surfaces (pale sand, snow, marble) keep their texture instead of burning to white
+    float baseLuma = dot(base, float3(0.299, 0.587, 0.114));
+    ratio = min(ratio, 1.0 + 0.45 * saturate(1.0 - baseLuma) + 0.05);
     float3 c = base * lerp(float3(1.0, 1.0, 1.0), ratio, m_lighting.x);
 
     float3 H = normalize(L + V);
@@ -302,6 +308,7 @@ float3 ModernLight(float3 base, float3 P, float3 N, float3 Nv, float3 faceN, flo
     c += base * sun * pow(saturate(dot(-V, L)), 3.0) * 0.8 * shadow * foliage;
 
     // Point lights of the scene (torches, fires, lamps) on the pre-lit world; characters get them from the game
+    float3 pointLight = float3(0.0, 0.0, 0.0);
     if (!lit) {
         int lights = (int)m_pointInfo.x;
         [loop] for (int i = 0; i < lights; i++) {
@@ -310,8 +317,13 @@ float3 ModernLight(float3 base, float3 P, float3 N, float3 Nv, float3 faceN, flo
             float att = saturate(1.0 - dist / max(m_pointPos[i].w, 1.0));
             att *= att;
             float nl = saturate(dot(N, d / max(dist, 0.001)) * 0.8 + 0.2);
-            c += base * m_pointColor[i].rgb * att * nl * 1.3;
+            pointLight += base * m_pointColor[i].rgb * att * nl * 1.3;
         }
+    }
+    c += pointLight;
+    if (m_debug.x > 2.5) {
+        // QA: point light contribution in red over a dimmed scene
+        return base * 0.25 + float3(saturate(dot(pointLight, float3(1.0, 1.0, 1.0)) * 4.0), 0.0, 0.0);
     }
     // Soft shoulder instead of clipping bright surfaces
     c = c < 0.8 ? c : 0.8 + 0.2 * (1.0 - exp(-(c - 0.8) * 5.0));
@@ -580,14 +592,22 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
             float mHd = dot(g_texture0.Sample(g_sampler0, mUv - float2(0.0, mTx.y)).rgb, kLuma);
             float mHu = dot(g_texture0.Sample(g_sampler0, mUv + float2(0.0, mTx.y)).rgb, kLuma);
             float2 mDhDuv = float2(mHr - mHl, mHu - mHd) * 0.5 * mTs;
-            float mDhdx = dot(mDhDuv, ddx(mUv));
-            float mDhdy = dot(mDhDuv, ddy(mUv));
-            // Fine detail where a texel covers several pixels, stronger on rough (contrasted) textures
+            // Texels per pixel: where a texel is smaller than a pixel the one-texel differences alias into
+            // sparkling normals, so the texture relief fades out with minification.
             float2 mFoot = max(abs(ddx(mUv * mTs)), abs(ddy(mUv * mTs)));
-            float mMag = saturate((1.0 / max(max(mFoot.x, mFoot.y), 0.0001) - 2.0) / 5.0);
+            float mTexelsPerPixel = max(max(mFoot.x, mFoot.y), 0.0001);
+            float mReliefFade = saturate(1.6 - 0.6 * mTexelsPerPixel);
+            float mDhdx = dot(mDhDuv, ddx(mUv)) * mReliefFade;
+            float mDhdy = dot(mDhDuv, ddy(mUv)) * mReliefFade;
+            // Fine detail where a texel covers several pixels, stronger on rough (contrasted) textures
+            float mMag = saturate((1.0 / mTexelsPerPixel - 2.0) / 5.0);
             float mRough = saturate((abs(mHr - mHl) + abs(mHu - mHd)) * 5.0);
-            float mDetail = ModernNoise(mUv * mTs * 3.0) * 0.55 + ModernNoise(mUv * mTs * 7.3) * 0.3 +
-                            ModernNoise(mUv * mTs * 15.1) * 0.15;
+            // Band-limited: each octave fades to its mean before it gets finer than ~2.5 pixels per cycle
+            float3 mOctFreq = float3(3.0, 7.3, 15.1);
+            float3 mOctBand = saturate(1.0 - (mOctFreq * mTexelsPerPixel - 0.15) / 0.25);
+            float mDetail = lerp(0.5, ModernNoise(mUv * mTs * 3.0), mOctBand.x) * 0.55 +
+                            lerp(0.5, ModernNoise(mUv * mTs * 7.3), mOctBand.y) * 0.3 +
+                            lerp(0.5, ModernNoise(mUv * mTs * 15.1), mOctBand.z) * 0.15;
             float mDetailAmount = mActor ? 0.0 : mMag * (0.45 + 0.55 * mRough);
             mDhdx += ddx(mDetail) * 0.7 * mDetailAmount;
             mDhdy += ddy(mDetail) * 0.7 * mDetailAmount;
@@ -608,7 +628,7 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
         mFoliage = (!mActor && (mMaterial > 0.5 && mMaterial < 1.5 || mMaterial > 2.5 && mGreen)) ? 1.0 : 0.0;
         mN = normalize(lerp(mN, normalize(mN + float3(0.0, 0.8, 0.0)), mFoliage * 0.5));
         texel.rgb = ModernLight(texel.rgb * mDetailShade, mP, mN, mNv, mFaceN, mV, mLit, mActor, mFoliage);
-        if (m_debug.x > 1.5) {
+        if (m_debug.x > 1.5 && m_debug.x < 2.5) {
             // QA: r = magnification, g = roughness, b = detail amount
             texel.rgb = mDebugDetail;
         } else if (m_debug.x > 0.5) {
@@ -622,6 +642,7 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
                 float mAlpha = texel.a;
                 texel.rgb = ModernWater(texel.rgb, mAlpha, mP, mV);
                 texel.a = mAlpha;
+                texel.rgb = m_debug.x > 2.5 ? float3(0.0, 0.3, 1.0) : texel.rgb; // QA: water in blue
             }
         @end
     }
