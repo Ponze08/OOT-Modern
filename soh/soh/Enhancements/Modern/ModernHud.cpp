@@ -8,6 +8,7 @@
 #include <ship/Context.h>
 
 #include "ModernFonts.h"
+#include "ModernGlyphs.h"
 #include "ModernLayout.h"
 #include "ModernOverlay.h"
 #include "ModernPause.h"
@@ -42,6 +43,7 @@ enum HudElement : uint32_t {
     HUD_RUPEES = 1 << 2,
     HUD_KEYS = 1 << 3,
     HUD_ACTION = 1 << 4,
+    HUD_BUTTONS = 1 << 5, // classic B/C item buttons
 };
 
 // Elements the original Interface_Draw asked to render during the latest game frame (reset at OnPlayDrawBegin).
@@ -503,17 +505,61 @@ void DrawActionPrompt(const DrawCtx& ctx) {
     const ImVec2 max(min.x + width, min.y + height);
 
     DrawPanel(ctx, min, max, alpha);
-    const ImVec2 glyphCenter(min.x + pad * 0.6f + glyph * 0.5f, min.y + height * 0.5f);
-    ctx.dl->AddCircleFilled(glyphCenter, glyph * 0.5f, Theme::Color(aColor, alpha), 24);
-    ctx.dl->AddCircle(glyphCenter, glyph * 0.5f, Theme::Color(Theme::kOutline, alpha), 24,
-                      std::max(1.0f, 1.5f * ctx.u));
-    const float letterSize = glyph * 0.72f;
-    const float letterW = TextWidth(ctx, letterSize, "A");
-    ctx.dl->AddText(FontForSize(letterSize), letterSize,
-                    ImVec2(glyphCenter.x - letterW * 0.5f, glyphCenter.y - letterSize * 0.5f),
-                    Theme::Color(Theme::kTextPrimary, alpha), "A");
-    const ImVec2 labelPos(glyphCenter.x + glyph * 0.5f + Theme::kSpaceSm * ctx.u, min.y + (height - textSize) * 0.5f);
+    float glyphRight = 0.0f;
+    if (Glyphs::IsN64Style()) {
+        const ImVec2 glyphCenter(min.x + pad * 0.6f + glyph * 0.5f, min.y + height * 0.5f);
+        ctx.dl->AddCircleFilled(glyphCenter, glyph * 0.5f, Theme::Color(aColor, alpha), 24);
+        ctx.dl->AddCircle(glyphCenter, glyph * 0.5f, Theme::Color(Theme::kOutline, alpha), 24,
+                          std::max(1.0f, 1.5f * ctx.u));
+        const float letterSize = glyph * 0.72f;
+        const float letterW = TextWidth(ctx, letterSize, "A");
+        ctx.dl->AddText(FontForSize(letterSize), letterSize,
+                        ImVec2(glyphCenter.x - letterW * 0.5f, glyphCenter.y - letterSize * 0.5f),
+                        Theme::Color(Theme::kTextPrimary, alpha), "A");
+        glyphRight = glyphCenter.x + glyph * 0.5f;
+    } else {
+        // The key or pad button that really triggers A (keyboard/mouse, Xbox, PlayStation, Switch).
+        const float x0 = min.x + pad * 0.6f;
+        glyphRight = x0 + Glyphs::Draw(ctx.dl, x0, min.y + height * 0.5f, glyph, Glyphs::Button::A, alpha);
+    }
+    const ImVec2 labelPos(glyphRight + Theme::kSpaceSm * ctx.u, min.y + (height - textSize) * 0.5f);
     DrawHudText(ctx, textSize, labelPos, Theme::kTextPrimary, alpha, label);
+}
+
+// Keys or pad buttons next to the classic B and C buttons (not for the N64 look, where they are the buttons).
+void DrawButtonKeys(const DrawCtx& ctx) {
+    if (Glyphs::IsN64Style()) {
+        return;
+    }
+    const InterfaceContext* interfaceCtx = &gPlayState->interfaceCtx;
+    const struct {
+        int index;
+        Glyphs::Button button;
+        int16_t alpha;
+        const char* posType;
+    } buttons[] = {
+        { 0, Glyphs::Button::B, static_cast<int16_t>(interfaceCtx->bAlpha), CVAR_COSMETIC("HUD.BButton.PosType") },
+        { 1, Glyphs::Button::CLeft, static_cast<int16_t>(interfaceCtx->cLeftAlpha),
+          CVAR_COSMETIC("HUD.CLeftButton.PosType") },
+        { 2, Glyphs::Button::CDown, static_cast<int16_t>(interfaceCtx->cDownAlpha),
+          CVAR_COSMETIC("HUD.CDownButton.PosType") },
+        { 3, Glyphs::Button::CRight, static_cast<int16_t>(interfaceCtx->cRightAlpha),
+          CVAR_COSMETIC("HUD.CRightButton.PosType") },
+    };
+    const float h = 32.0f * ctx.u;
+    for (const auto& b : buttons) {
+        const float alpha = std::clamp(b.alpha / 255.0f, 0.0f, 1.0f);
+        // Only where the button is drawn at its original place and holds something.
+        if (alpha < 0.05f || gSaveContext.equips.buttonItems[b.index] == ITEM_NONE ||
+            CVarGetInteger(b.posType, 0) != 0) {
+            continue;
+        }
+        const float left = OTRGetDimensionFromRightEdge(R_ITEM_BTN_X(b.index));
+        const float size = static_cast<float>(R_ITEM_BTN_WIDTH(b.index));
+        const Point corner = Layout::N64ToScreen(ctx.image, left + size, static_cast<float>(R_ITEM_BTN_Y(b.index)) + size);
+        const float w = Glyphs::Width(b.button, h);
+        Glyphs::Draw(ctx.dl, corner.x - w * 0.55f, corner.y - h * 0.3f, h, b.button, alpha);
+    }
 }
 
 // --- Hook registration ------------------------------------------------------------------------------------------
@@ -555,6 +601,8 @@ void RegisterModernHud() {
         sVisibleMask |= HUD_ACTION;
         *should = false;
     });
+    // Only records that the classic buttons are on screen (they stay original).
+    COND_VB_SHOULD(VB_RENDER_ITEM_BUTTONS, prompts, { sVisibleMask |= HUD_BUTTONS; });
 }
 
 static RegisterShipInitFunc initFunc(RegisterModernHud,
@@ -606,6 +654,9 @@ void HudWindow::Draw() {
     }
     if (sVisibleMask & HUD_ACTION) {
         DrawActionPrompt(ctx);
+    }
+    if (sVisibleMask & HUD_BUTTONS) {
+        DrawButtonKeys(ctx);
     }
 
     Overlay::End();

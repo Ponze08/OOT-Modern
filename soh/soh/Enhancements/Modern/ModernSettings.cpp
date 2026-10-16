@@ -6,6 +6,7 @@
 #include <ship/window/Window.h>
 
 #include "ModernGraphics.h"
+#include "ModernInput.h"
 #include "soh/ShipInit.hpp"
 
 namespace Modern {
@@ -48,6 +49,8 @@ void RestoreDefaults() {
     // Put back the player's own graphics values before forgetting the profile.
     ApplyGraphicsProfile(GraphicsProfile::Original);
     CVarClear(CVAR_MODERN_GRAPHICS_PROFILE);
+    // Same for the controls: the player's own mappings and options come back.
+    Input::ApplyScheme(Input::Scheme::Classic);
     for (const char* cvar : kAllCVars) {
         CVarClear(cvar);
     }

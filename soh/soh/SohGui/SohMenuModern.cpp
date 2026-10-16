@@ -3,6 +3,7 @@
 #include "UIWidgets.hpp"
 #include "soh/Enhancements/Modern/ModernGraphics.h"
 #include "soh/Enhancements/Modern/ModernHud.h"
+#include "soh/Enhancements/Modern/ModernInput.h"
 #include "soh/Enhancements/Modern/ModernRender.h"
 #include "soh/Enhancements/Modern/ModernSettings.h"
 #include "soh/Enhancements/Modern/ModernStrings.h"
@@ -304,6 +305,112 @@ void SohMenu::AddMenuModern() {
         .CVar(CVAR_MODERN_HUD_ULTRAWIDE_FULL)
         .RaceDisable(false)
         .PreFunc(LocalizedModernOnly(Str::HudUltrawideFull, Str::HudUltrawideFullTooltip));
+
+    // Controls
+    path.column = SECTION_COLUMN_3;
+    AddWidget(path, "OOT Modern Controls", WIDGET_SEPARATOR_TEXT).PreFunc(LocalizedHeader(Str::SectionControls));
+    AddWidget(path, "Control Scheme", WIDGET_CVAR_COMBOBOX)
+        .CVar(CVAR_MODERN_INPUT_SCHEME)
+        .RaceDisable(false)
+        .PreFunc([](WidgetInfo& info) {
+            Localized(Str::InputScheme, Str::InputSchemeTooltip)(info);
+            auto options = std::static_pointer_cast<ComboboxOptions>(info.options);
+            options->comboMap = {
+                { static_cast<int32_t>(Modern::Input::Scheme::Classic), Tr(Str::InputSchemeClassic) },
+                { static_cast<int32_t>(Modern::Input::Scheme::MouseKeyboard), Tr(Str::InputSchemeMouseKeyboard) },
+                { static_cast<int32_t>(Modern::Input::Scheme::Controller), Tr(Str::InputSchemeController) },
+            };
+        })
+        .Callback([](WidgetInfo& info) {
+            Modern::Input::ApplyScheme(static_cast<Modern::Input::Scheme>(
+                CVarGetInteger(CVAR_MODERN_INPUT_SCHEME, static_cast<int32_t>(Modern::Input::Scheme::Classic))));
+        })
+        .Options(ComboboxOptions()
+                     .ComboMap({ { 0, "Classic" }, { 1, "Mouse & keyboard" }, { 2, "Controller" } })
+                     .DefaultIndex(static_cast<uint32_t>(Modern::Input::Scheme::Classic))
+                     .LabelPosition(LabelPositions::Far)
+                     .ComponentAlignment(ComponentAlignments::Right));
+    AddWidget(path, "Control Scheme Layout", WIDGET_TEXT).PreFunc([](WidgetInfo& info) {
+        switch (Modern::Input::GetAppliedScheme()) {
+            case Modern::Input::Scheme::MouseKeyboard:
+                info.name = Tr(Str::InputLayoutMouseKeyboard);
+                break;
+            case Modern::Input::Scheme::Controller:
+                info.name = Tr(Str::InputLayoutController);
+                break;
+            default:
+                info.name = Tr(Str::InputLayoutClassic);
+                break;
+        }
+    });
+    AddWidget(path, "Connected Controller", WIDGET_TEXT).PreFunc([](WidgetInfo& info) {
+        const char* name = nullptr;
+        if (Modern::Input::ConnectedPad(&name, nullptr)) {
+            info.name = std::string(Tr(Str::InputPadConnected)) + " " + (name != nullptr ? name : "?");
+        } else {
+            info.name = Tr(Str::InputPadNone);
+        }
+    });
+    AddWidget(path, "Button Prompts", WIDGET_CVAR_COMBOBOX)
+        .CVar(CVAR_MODERN_INPUT_PROMPTS)
+        .RaceDisable(false)
+        .PreFunc([](WidgetInfo& info) {
+            LocalizedModernOnly(Str::InputPrompts, Str::InputPromptsTooltip)(info);
+            auto options = std::static_pointer_cast<ComboboxOptions>(info.options);
+            options->comboMap = {
+                { 0, Tr(Str::InputPromptsAuto) },        { 1, Tr(Str::InputPromptsKeyboard) },
+                { 2, Tr(Str::InputPromptsXbox) },        { 3, Tr(Str::InputPromptsPlayStation) },
+                { 4, Tr(Str::InputPromptsNintendo) },    { 5, Tr(Str::InputPromptsN64) },
+            };
+        })
+        .Options(ComboboxOptions()
+                     .ComboMap({ { 0, "Automatic" },
+                                 { 1, "Keyboard and mouse" },
+                                 { 2, "Xbox" },
+                                 { 3, "PlayStation" },
+                                 { 4, "Nintendo Switch" },
+                                 { 5, "Nintendo 64" } })
+                     .DefaultIndex(0)
+                     .LabelPosition(LabelPositions::Far)
+                     .ComponentAlignment(ComponentAlignments::Right));
+    AddWidget(path, "Camera Sensitivity", WIDGET_CVAR_SLIDER_FLOAT)
+        .CVar(CVAR_MODERN_INPUT_SENSITIVITY)
+        .RaceDisable(false)
+        .PreFunc([](WidgetInfo& info) {
+            Localized(Str::InputSensitivity, Str::InputSensitivityTooltip)(info);
+            info.options->disabled = Modern::Input::GetAppliedScheme() == Modern::Input::Scheme::Classic;
+            info.options->disabledTooltip = Tr(Str::InputRequiresModernScheme);
+        })
+        .Callback([](WidgetInfo& info) { Modern::Input::ApplyCameraOptions(); })
+        .Options(FloatSliderOptions().IsPercentage().Min(0.2f).Max(3.0f).Step(0.05f).DefaultValue(1.0f));
+    AddWidget(path, "Invert Vertical Camera", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_INPUT_INVERT_Y)
+        .RaceDisable(false)
+        .PreFunc([](WidgetInfo& info) {
+            Localized(Str::InputInvertY, Str::InputInvertYTooltip)(info);
+            info.options->disabled = Modern::Input::GetAppliedScheme() == Modern::Input::Scheme::Classic;
+            info.options->disabledTooltip = Tr(Str::InputRequiresModernScheme);
+        })
+        .Callback([](WidgetInfo& info) { Modern::Input::ApplyCameraOptions(); });
+    AddWidget(path, "Mouse Pointer in Menus", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_INPUT_POINTER)
+        .RaceDisable(false)
+        .PreFunc([](WidgetInfo& info) {
+            Localized(Str::InputPointer, Str::InputPointerTooltip)(info);
+            info.options->disabled = Modern::Input::GetAppliedScheme() != Modern::Input::Scheme::MouseKeyboard;
+            info.options->disabledTooltip = Tr(Str::InputRequiresMouse);
+        })
+        .Options(CheckboxOptions().DefaultValue(true));
+    AddWidget(path, "Gyro Aiming", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_INPUT_GYRO)
+        .RaceDisable(false)
+        .PreFunc([](WidgetInfo& info) {
+            Localized(Str::InputGyro, Str::InputGyroTooltip)(info);
+            info.options->disabled = Modern::Input::GetAppliedScheme() != Modern::Input::Scheme::Controller;
+            info.options->disabledTooltip = Tr(Str::InputRequiresController);
+        })
+        .Callback([](WidgetInfo& info) { Modern::Input::ApplyCameraOptions(); })
+        .Options(CheckboxOptions().DefaultValue(true));
 }
 
 } // namespace SohGui

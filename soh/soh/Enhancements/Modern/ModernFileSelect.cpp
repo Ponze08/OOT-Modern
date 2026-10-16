@@ -11,6 +11,8 @@
 #include <ship/window/Window.h>
 
 #include "ModernFonts.h"
+#include "ModernGlyphs.h"
+#include "ModernInput.h"
 #include "ModernOverlay.h"
 #include "ModernSettings.h"
 #include "ModernStrings.h"
@@ -147,13 +149,26 @@ void ButtonGlyph(ImDrawList* dl, ImVec2 center, float diameter, const char* lett
 }
 
 // "(A) Confirm" style hint; returns its width.
-float Hint(ImDrawList* dl, ImVec2 pos, float u, const char* letter, Theme::Rgb color, const char* label, float alpha) {
+float Hint(ImDrawList* dl, ImVec2 pos, float u, Glyphs::Button button, const char* label, float alpha) {
     const float glyph = 34.0f * u;
     const float textSize = 28.0f * u;
-    ButtonGlyph(dl, ImVec2(pos.x + glyph * 0.5f, pos.y + glyph * 0.5f), glyph, letter, color, alpha);
-    Text(dl, textSize, ImVec2(pos.x + glyph + 10.0f * u, pos.y + (glyph - textSize) * 0.5f), Theme::kTextPrimary, alpha,
+    float w = glyph;
+    if (Glyphs::IsN64Style()) {
+        const bool a = button == Glyphs::Button::A;
+        ButtonGlyph(dl, ImVec2(pos.x + glyph * 0.5f, pos.y + glyph * 0.5f), glyph, a ? "A" : "B",
+                    a ? Theme::Rgb{ 90, 90, 255 } : Theme::Rgb{ 0, 160, 70 }, alpha);
+    } else {
+        w = Glyphs::Draw(dl, pos.x, pos.y + glyph * 0.5f, glyph, button, alpha);
+    }
+    Text(dl, textSize, ImVec2(pos.x + w + 10.0f * u, pos.y + (glyph - textSize) * 0.5f), Theme::kTextPrimary, alpha,
          label);
-    return glyph + 10.0f * u + TextWidth(textSize, label);
+    return w + 10.0f * u + TextWidth(textSize, label);
+}
+
+float HintWidth(float u, Glyphs::Button button, const char* label) {
+    const float glyph = 34.0f * u;
+    const float w = Glyphs::IsN64Style() ? glyph : Glyphs::Width(button, glyph);
+    return w + 10.0f * u + TextWidth(28.0f * u, label);
 }
 
 void QuestRow(ImDrawList* dl, ImVec2 pos, float iconSize, float gap, uint32_t questItems, bool showMissing,
@@ -319,6 +334,7 @@ void DrawDetail(ImDrawList* dl, int fileIndex, ImVec2 min, ImVec2 max, float u, 
         for (int i = 0; i < 2; i++) {
             const ImVec2 bmin(min.x + pad + i * (bw + pad), max.y - pad - bh);
             const ImVec2 bmax(bmin.x + bw, bmin.y + bh);
+            Input::AddHit(Input::Hit::FileConfirm, i, bmin, bmax);
             Panel(dl, bmin, bmax, u, alpha, confirmIndex == i, now, reducedMotion);
             const float ts = 34.0f * u;
             Text(dl, ts, ImVec2((bmin.x + bmax.x - TextWidth(ts, labels[i])) * 0.5f, bmin.y + (bh - ts) * 0.5f),
@@ -426,6 +442,9 @@ void Draw(ImDrawList* dl, const Rect& image) {
         const ImVec2 cmin(left, top + i * (cardH + gap));
         const float cardAlpha = master * std::clamp(fc->fileButtonAlpha[i] / 200.0f, 0.0f, 1.0f);
         const bool focused = selectMode ? (i == fc->buttonIndex) : (i == focusedFile);
+        if (!selectMode) {
+            Input::AddHit(Input::Hit::FileCard, i, cmin, ImVec2(cmin.x + cardW, cmin.y + cardH));
+        }
         DrawCard(dl, i, cmin, ImVec2(cmin.x + cardW, cmin.y + cardH), u, selectMode && i == fc->buttonIndex ? master
                                                                                                          : cardAlpha,
                  focused, now, reducedMotion);
@@ -456,6 +475,7 @@ void Draw(ImDrawList* dl, const Rect& image) {
             const ImVec2 bmax(bmin.x + bw, by + bh);
             const float a = master * std::clamp((i == 2 ? fc->optionButtonAlpha : fc->actionButtonAlpha[i]) / 200.0f,
                                                 0.0f, 1.0f);
+            Input::AddHit(Input::Hit::FileButton, FS_BTN_MAIN_COPY + i, bmin, bmax);
             Panel(dl, bmin, bmax, u, a, fc->buttonIndex == FS_BTN_MAIN_COPY + i, now, reducedMotion);
             const float ts = 30.0f * u;
             Text(dl, ts, ImVec2((bmin.x + bmax.x - TextWidth(ts, labels[i])) * 0.5f, by + (bh - ts) * 0.5f),
@@ -475,12 +495,12 @@ void Draw(ImDrawList* dl, const Rect& image) {
     // Controller hints (bottom right)
     const float hy = frame.Bottom() - m - 34.0f * u;
     float hx = frame.Right() - m;
-    const float backW = 34.0f * u + 10.0f * u + TextWidth(28.0f * u, Tr(Str::FileSelectBack));
+    const float backW = HintWidth(u, Glyphs::Button::B, Tr(Str::FileSelectBack));
     hx -= backW;
-    Hint(dl, ImVec2(hx, hy), u, "B", Theme::Rgb{ 0, 160, 70 }, Tr(Str::FileSelectBack), master);
-    const float confirmW = 34.0f * u + 10.0f * u + TextWidth(28.0f * u, Tr(Str::FileSelectConfirm));
+    Hint(dl, ImVec2(hx, hy), u, Glyphs::Button::B, Tr(Str::FileSelectBack), master);
+    const float confirmW = HintWidth(u, Glyphs::Button::A, Tr(Str::FileSelectConfirm));
     hx -= confirmW + 30.0f * u;
-    Hint(dl, ImVec2(hx, hy), u, "A", Theme::Rgb{ 90, 90, 255 }, Tr(Str::FileSelectConfirm), master);
+    Hint(dl, ImVec2(hx, hy), u, Glyphs::Button::A, Tr(Str::FileSelectConfirm), master);
 }
 
 } // namespace Modern::FileSelect

@@ -4,6 +4,7 @@
 
 #include "soh/Enhancements/game-interactor/GameInteractor.h"
 #include "soh/Enhancements/controls/Mouse.h"
+#include "soh/Enhancements/Modern/ModernInput.h"
 #include "soh/OTRGlobals.h"
 #include "soh/ResourceManagerHelpers.h"
 
@@ -319,6 +320,8 @@ void PadMgr_HandleRetraceMsg(PadMgr* padMgr) {
     osContGetReadData(padMgr->pads);
 
     Mouse_UpdateAll();
+    // OOT Modern: context-sensitive mouse buttons and menu pointer (Mouse & keyboard scheme), walk key.
+    ModernInput_ProcessPads(padMgr->pads);
 
     for (i = 0; i < __osMaxControllers; i++) {
         padMgr->padStatus[i].status = Controller_ShouldRumble(i);

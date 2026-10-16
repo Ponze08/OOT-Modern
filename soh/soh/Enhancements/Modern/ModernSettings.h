@@ -39,6 +39,14 @@
 #define CVAR_MODERN_RENDER_REFLECTIONS CVAR_MODERN("Render.Reflections")
 // QA only (not in the menu): 1 tints the surfaces the renderer treats as leaves
 #define CVAR_MODERN_RENDER_DEBUG CVAR_MODERN("Render.Debug")
+// Controls (ModernInput.h). Scheme is the menu choice, Applied what the mappings currently hold.
+#define CVAR_MODERN_INPUT_SCHEME CVAR_MODERN("Input.Scheme")
+#define CVAR_MODERN_INPUT_APPLIED CVAR_MODERN("Input.Applied")
+#define CVAR_MODERN_INPUT_PROMPTS CVAR_MODERN("Input.Prompts")
+#define CVAR_MODERN_INPUT_SENSITIVITY CVAR_MODERN("Input.Sensitivity")
+#define CVAR_MODERN_INPUT_INVERT_Y CVAR_MODERN("Input.InvertY")
+#define CVAR_MODERN_INPUT_POINTER CVAR_MODERN("Input.MousePointer")
+#define CVAR_MODERN_INPUT_GYRO CVAR_MODERN("Input.Gyro")
 
 namespace Modern {
 
@@ -58,8 +66,9 @@ constexpr float kUiScaleMax = 2.0f;
 constexpr float kUiScaleDefault = 1.0f;
 constexpr float kPanelOpacityDefault = 0.6f;
 
-// Every CVar owned by OOT Modern, used by "restore defaults" and ShipInit update paths.
-constexpr std::array<const char*, 27> kAllCVars = {
+// Every CVar owned by OOT Modern, used by "restore defaults" and ShipInit update paths (the input backups are
+// consumed by Input::ApplyScheme(Classic) first).
+constexpr std::array<const char*, 33> kAllCVars = {
     CVAR_MODERN_MODE,          CVAR_MODERN_UI_SCALE,          CVAR_MODERN_REDUCED_MOTION,
     CVAR_MODERN_LANGUAGE,      CVAR_MODERN_HUD_HEARTS,        CVAR_MODERN_HUD_MAGIC,
     CVAR_MODERN_HUD_COUNTERS,  CVAR_MODERN_HUD_ACTION_PROMPTS, CVAR_MODERN_HUD_SHOW_VALUES,
@@ -68,7 +77,8 @@ constexpr std::array<const char*, 27> kAllCVars = {
     CVAR_MODERN_FRONTEND_PLACE_NAMES, CVAR_MODERN_FX_LEVEL, CVAR_MODERN_RENDER_LIGHTING,
     CVAR_MODERN_RENDER_SHADOWS, CVAR_MODERN_RENDER_AO, CVAR_MODERN_RENDER_RELIEF, CVAR_MODERN_RENDER_TEXTURES,
     CVAR_MODERN_RENDER_GRASS,  CVAR_MODERN_RENDER_SKY, CVAR_MODERN_RENDER_FOLIAGE, CVAR_MODERN_RENDER_DEBUG,
-    CVAR_MODERN_RENDER_REFLECTIONS,
+    CVAR_MODERN_RENDER_REFLECTIONS, CVAR_MODERN_INPUT_SCHEME, CVAR_MODERN_INPUT_PROMPTS,
+    CVAR_MODERN_INPUT_SENSITIVITY, CVAR_MODERN_INPUT_INVERT_Y, CVAR_MODERN_INPUT_POINTER, CVAR_MODERN_INPUT_GYRO,
 };
 
 UiMode GetUiMode();

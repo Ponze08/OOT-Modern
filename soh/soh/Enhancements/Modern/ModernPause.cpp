@@ -13,6 +13,8 @@
 #include <ship/window/Window.h>
 
 #include "ModernFonts.h"
+#include "ModernGlyphs.h"
+#include "ModernInput.h"
 #include "ModernOverlay.h"
 #include "ModernSettings.h"
 #include "ModernStrings.h"
@@ -212,10 +214,14 @@ void DrawTabs(ImDrawList* dl, const PauseLayout& L, int pageIndex, int specialPo
     // Z / R page hints (they also mirror the left/right page arrows of the cursor).
     const float zX = left + glyph * 0.5f;
     const float rX = tabsLeft + 4 * tabW + 3 * gap + 14.0f * u + glyph * 0.5f;
-    Glyph(dl, ImVec2(zX, y + tabH * 0.5f), glyph, "Z", Theme::kTextSecondary,
-          L.alpha * (specialPos == PAUSE_CURSOR_PAGE_LEFT ? 1.0f : 0.8f));
-    Glyph(dl, ImVec2(rX, y + tabH * 0.5f), glyph, "R", Theme::kTextSecondary,
-          L.alpha * (specialPos == PAUSE_CURSOR_PAGE_RIGHT ? 1.0f : 0.8f));
+    const float zW = Glyphs::Width(Glyphs::Button::Z, glyph);
+    const float rW = Glyphs::Width(Glyphs::Button::R, glyph);
+    Glyphs::Draw(dl, zX - zW * 0.5f, y + tabH * 0.5f, glyph, Glyphs::Button::Z,
+                 L.alpha * (specialPos == PAUSE_CURSOR_PAGE_LEFT ? 1.0f : 0.8f));
+    Glyphs::Draw(dl, rX - rW * 0.5f, y + tabH * 0.5f, glyph, Glyphs::Button::R,
+                 L.alpha * (specialPos == PAUSE_CURSOR_PAGE_RIGHT ? 1.0f : 0.8f));
+    Input::AddHit(Input::Hit::PauseZ, 0, ImVec2(zX - zW * 0.5f, y), ImVec2(zX + zW * 0.5f, y + tabH));
+    Input::AddHit(Input::Hit::PauseR, 0, ImVec2(rX - rW * 0.5f, y), ImVec2(rX + rW * 0.5f, y + tabH));
     if (specialPos == PAUSE_CURSOR_PAGE_LEFT || specialPos == PAUSE_CURSOR_PAGE_RIGHT) {
         const float cx = specialPos == PAUSE_CURSOR_PAGE_LEFT ? zX : rX;
         dl->AddCircle(ImVec2(cx, y + tabH * 0.5f), glyph * 0.62f, Theme::Color(Theme::kAccent, L.alpha), 32,
@@ -226,6 +232,7 @@ void DrawTabs(ImDrawList* dl, const PauseLayout& L, int pageIndex, int specialPo
         const ImVec2 min(tabsLeft + i * (tabW + gap), y);
         const ImVec2 max(min.x + tabW, y + tabH);
         const bool active = i == pageIndex;
+        Input::AddHit(Input::Hit::PausePage, i, min, max);
         dl->AddRectFilled(min, max, Theme::Color(active ? Theme::kPanel : Theme::kBackground, L.alpha * 0.85f),
                           10.0f * u);
         if (active) {
@@ -242,13 +249,16 @@ void DrawTabs(ImDrawList* dl, const PauseLayout& L, int pageIndex, int specialPo
     }
 }
 
-float DrawHint(ImDrawList* dl, ImVec2 pos, float u, const char* letter, Theme::Rgb color, const char* label,
-               float alpha) {
+float DrawHint(ImDrawList* dl, ImVec2 pos, float u, Glyphs::Button button, const char* label, float alpha) {
     const float glyph = 34.0f * u;
     const float ts = 26.0f * u;
-    Glyph(dl, ImVec2(pos.x + glyph * 0.5f, pos.y + glyph * 0.5f), glyph, letter, color, alpha);
-    Text(dl, ts, ImVec2(pos.x + glyph + 8.0f * u, pos.y + (glyph - ts) * 0.5f), Theme::kTextPrimary, alpha, label);
-    return glyph + 8.0f * u + TextWidth(ts, label);
+    const float w = Glyphs::Draw(dl, pos.x, pos.y + glyph * 0.5f, glyph, button, alpha);
+    Text(dl, ts, ImVec2(pos.x + w + 8.0f * u, pos.y + (glyph - ts) * 0.5f), Theme::kTextPrimary, alpha, label);
+    return w + 8.0f * u + TextWidth(ts, label);
+}
+
+float HintWidth(float u, Glyphs::Button button, const char* label) {
+    return Glyphs::Width(button, 34.0f * u) + 8.0f * u + TextWidth(26.0f * u, label);
 }
 
 // `primary`: the page's own A/C action (nullptr when the cursor is on nothing usable).
@@ -258,14 +268,14 @@ void DrawHintBar(ImDrawList* dl, const PauseLayout& L, int32_t page, bool primar
     const float y = L.frame.Bottom() - L.m - 34.0f * u;
     const float gap = 30.0f * u;
     if (page == PAUSE_ITEM) {
-        x += DrawHint(dl, ImVec2(x, y), u, "C", kCButtonColor, Tr(Str::PauseHintAssign), L.alpha) + gap;
+        x += DrawHint(dl, ImVec2(x, y), u, Glyphs::Button::CItems, Tr(Str::PauseHintAssign), L.alpha) + gap;
     } else if (page == PAUSE_EQUIP) {
-        x += DrawHint(dl, ImVec2(x, y), u, "A", kAButtonColor, Tr(Str::PauseHintEquip), L.alpha) + gap;
+        x += DrawHint(dl, ImVec2(x, y), u, Glyphs::Button::A, Tr(Str::PauseHintEquip), L.alpha) + gap;
     } else if (page == PAUSE_QUEST && primary) {
-        x += DrawHint(dl, ImVec2(x, y), u, "A", kAButtonColor, Tr(Str::PauseHintListen), L.alpha) + gap;
+        x += DrawHint(dl, ImVec2(x, y), u, Glyphs::Button::A, Tr(Str::PauseHintListen), L.alpha) + gap;
     }
-    x += DrawHint(dl, ImVec2(x, y), u, "B", kBButtonColor, Tr(Str::PauseHintSave), L.alpha) + gap;
-    DrawHint(dl, ImVec2(x, y), u, "St", Theme::kTextSecondary, Tr(Str::PauseHintClose), L.alpha);
+    x += DrawHint(dl, ImVec2(x, y), u, Glyphs::Button::B, Tr(Str::PauseHintSave), L.alpha) + gap;
+    DrawHint(dl, ImVec2(x, y), u, Glyphs::Button::Start, Tr(Str::PauseHintClose), L.alpha);
 }
 
 // Health and rupees on the right of the hint bar (the HUD is hidden under the menu).
@@ -355,6 +365,7 @@ void DrawItemsPage(ImDrawList* dl, const PauseLayout& L, const PauseContext* pau
         if (item == ITEM_NONE) {
             continue;
         }
+        Input::AddHit(Input::Hit::PauseItem, slot, min, max);
         const bool greyed = !CHECK_AGE_REQ_SLOT(slot) || !CHECK_AGE_REQ_ITEM(item);
         const float iconSize = tile * (focused ? 0.8f : 0.72f);
         Icon(dl, item, ImVec2((min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f), iconSize, greyed, L.alpha);
@@ -444,6 +455,7 @@ void DrawEquipmentPage(ImDrawList* dl, const PauseLayout& L, const PauseContext*
                 }
                 if (upgradeItem >= 0) {
                     Icon(dl, upgradeItem, center, iconSize, !CHECK_AGE_REQ_ITEM(upgradeItem), L.alpha);
+                    Input::AddHit(Input::Hit::PauseEquip, col + row * 4, min, max);
                 }
                 continue;
             }
@@ -463,6 +475,7 @@ void DrawEquipmentPage(ImDrawList* dl, const PauseLayout& L, const PauseContext*
             if (!owned) {
                 continue;
             }
+            Input::AddHit(Input::Hit::PauseEquip, col + row * 4, min, max);
             Icon(dl, itemId, center, iconSize, !CHECK_AGE_REQ_ITEM(ITEM_SWORD_KOKIRI + row * 3 + k), L.alpha);
             if (CUR_EQUIP_VALUE(row) == k + 1) {
                 // Equipped: accent corner tag (shape, not color only).
@@ -580,6 +593,28 @@ void HeartPieces(ImDrawList* dl, ImVec2 center, float size, int pieces, float al
 
 // Ocarina button glyph: A (blue disc) or a C arrow badge.
 void NoteGlyph(ImDrawList* dl, ImVec2 center, float diameter, uint8_t button, float alpha) {
+    if (!Glyphs::IsN64Style()) {
+        Glyphs::Button b = Glyphs::Button::A;
+        switch (button) {
+            case OCARINA_BTN_C_DOWN:
+                b = Glyphs::Button::CDown;
+                break;
+            case OCARINA_BTN_C_RIGHT:
+                b = Glyphs::Button::CRight;
+                break;
+            case OCARINA_BTN_C_LEFT:
+                b = Glyphs::Button::CLeft;
+                break;
+            case OCARINA_BTN_C_UP:
+                b = Glyphs::Button::CUp;
+                break;
+            default:
+                break;
+        }
+        const float w = Glyphs::Width(b, diameter);
+        Glyphs::Draw(dl, center.x - w * 0.5f, center.y, diameter, b, alpha);
+        return;
+    }
     switch (button) {
         case OCARINA_BTN_A:
             Glyph(dl, center, diameter, "A", kAButtonColor, alpha);
@@ -746,6 +781,7 @@ void DrawQuestPage(ImDrawList* dl, const PauseLayout& L, const PauseContext* pau
         if (!owned) {
             continue;
         }
+        Input::AddHit(Input::Hit::PauseQuest, point, min, max);
         const float grow = focused ? 0.86f : 0.76f;
         if (point == kQuestHeartPoint) {
             const int pieces = static_cast<int>((gSaveContext.inventory.questItems & 0xF0000000) >> 28);
@@ -811,6 +847,7 @@ void DrawPromptCard(ImDrawList* dl, const PauseLayout& L, const char* title, boo
         const float bx = cx + (i == 0 ? -bw - 20.0f * u : 20.0f * u);
         const ImVec2 bmin(bx, by);
         const ImVec2 bmax(bx + bw, by + bh);
+        Input::AddHit(Input::Hit::PromptChoice, i == 0 ? 0 : 4, bmin, bmax);
         dl->AddRectFilled(bmin, bmax, Theme::Color(focused ? Theme::kAccent : Theme::kBackground, alpha * 0.9f),
                           bh * 0.5f);
         if (!focused) {
@@ -906,8 +943,8 @@ void DrawGameOver(ImDrawList* dl, const PauseLayout& L, const PauseContext* paus
     if (choices) {
         const float glyph = 34.0f * u;
         const char* hint = Tr(Str::PauseHintConfirm);
-        const float hintW = glyph + 8.0f * u + TextWidth(26.0f * u, hint);
-        DrawHint(dl, ImVec2(cx - hintW * 0.5f, L.frame.Bottom() - L.m - glyph), u, "A", kAButtonColor, hint,
+        const float hintW = HintWidth(u, Glyphs::Button::A, hint);
+        DrawHint(dl, ImVec2(cx - hintW * 0.5f, L.frame.Bottom() - L.m - glyph), u, Glyphs::Button::A, hint,
                  prompts * fadeOut);
     }
 }
@@ -1028,9 +1065,9 @@ void Draw(ImDrawList* dl, const Rect& image) {
         float x = L.frame.x + L.m;
         const float y = L.frame.Bottom() - L.m - 34.0f * L.u;
         if (pauseCtx->unk_1EC == 1) {
-            x += DrawHint(dl, ImVec2(x, y), L.u, "A", kAButtonColor, Tr(Str::PauseHintConfirm), hints.alpha) +
+            x += DrawHint(dl, ImVec2(x, y), L.u, Glyphs::Button::A, Tr(Str::PauseHintConfirm), hints.alpha) +
                  30.0f * L.u;
-            DrawHint(dl, ImVec2(x, y), L.u, "B", kBButtonColor, Tr(Str::PauseHintClose), hints.alpha);
+            DrawHint(dl, ImVec2(x, y), L.u, Glyphs::Button::B, Tr(Str::PauseHintClose), hints.alpha);
         }
     } else {
         const int point = pauseCtx->cursorPoint[PAUSE_QUEST];

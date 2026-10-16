@@ -15,6 +15,7 @@
 #define A_GRAVE "\xC3\xA0"
 #define E_GRAVE "\xC3\xA8"
 #define I_GRAVE "\xC3\xAC"
+#define U_GRAVE "\xC3\xB9"
 
 namespace Modern {
 
@@ -259,6 +260,39 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
     { "Small Keys", "Chiavi" },
     { "GAME OVER", "GAME OVER" },
     { "Continue playing?", "Vuoi continuare a giocare?" },
+    // Controls
+    { "Controls", "Comandi" },
+    { "Control Scheme", "Schema di controllo" },
+    { "Classic uses your own mappings and options, unchanged.\nMouse & keyboard and Controller replace the keyboard/mouse or the controller mappings of the first port\nand set the camera options they need. Your mappings and options are saved first and come back exactly\nwhen you choose Classic again. The game itself does not change.", "Classico usa i tuoi comandi e le tue opzioni, senza modifiche.\nMouse e tastiera e Controller sostituiscono i comandi di tastiera/mouse o del controller della prima porta\ne impostano le opzioni della telecamera necessarie. I tuoi comandi e le tue opzioni vengono salvati prima e\ntornano identici quando scegli di nuovo Classico. Il gioco non cambia." },
+    { "Classic (your mappings)", "Classico (i tuoi comandi)" },
+    { "Mouse & keyboard", "Mouse e tastiera" },
+    { "Controller (Xbox, PlayStation, Switch)", "Controller (Xbox, PlayStation, Switch)" },
+    { "Your own mappings (Settings > Controls) and options are used, unchanged.", "Vengono usati i tuoi comandi (Impostazioni > Controlli) e le tue opzioni, senza modifiche." },
+    { "Move: W A S D (hold Ctrl to walk)\nCamera: mouse   Sword: left click   Target: right click\nAction / talk: E or Space   Shield: Shift   Items: 1 2 3\nFirst-person view: Q or middle click   Map: M   Pause: Tab or Enter\nBow, slingshot, hookshot: aim with the mouse, left click shoots, right click puts it away\nOcarina: Space, 1 2 3 and Q (or the arrow keys)\nMenus: point and click, the wheel turns the page, right click goes back\nF2 frees or captures the mouse, Esc opens these settings", "Movimento: W A S D (tieni premuto Ctrl per camminare)\nTelecamera: mouse   Spada: clic sinistro   Aggancio: clic destro\nAzione / parla: E o Spazio   Scudo: Maiusc   Oggetti: 1 2 3\nVisuale in prima persona: Q o clic centrale   Mappa: M   Pausa: Tab o Invio\nArco, fionda, rampino: mira con il mouse, clic sinistro per tirare, clic destro per riporre\nOcarina: Spazio, 1 2 3 e Q (o le frecce)\nMenu: punta e clicca, la rotellina cambia pagina, clic destro per tornare indietro\nF2 libera o cattura il mouse, Esc apre queste impostazioni" },
+    { "Move: left stick   Camera: right stick (press it for the first-person view)\nAction / talk: A (Cross)   Sword: B or X (Circle or Square)\nItems: LB, Y, RB (L1, Triangle, R1)   Target: LT (L2)   Shield: RT (R2)\nMap: View (Create or touchpad)   Pause: Menu (Options)\nOcarina: A plus the right stick or the D-pad for the C notes\nAiming: right stick, and gyro on PlayStation and Switch pads\nVibration and light bar follow the game (light colour: Settings > Controls)", "Movimento: levetta sinistra   Telecamera: levetta destra (premila per la prima persona)\nAzione / parla: A (Croce)   Spada: B o X (Cerchio o Quadrato)\nOggetti: LB, Y, RB (L1, Triangolo, R1)   Aggancio: LT (L2)   Scudo: RT (R2)\nMappa: Visualizza (Crea o touchpad)   Pausa: Menu (Options)\nOcarina: A pi" U_GRAVE " la levetta destra o la croce direzionale per le note C\nMira: levetta destra, e giroscopio sui controller PlayStation e Switch\nVibrazione e barra luminosa seguono il gioco (colore: Impostazioni > Controlli)" },
+    { "Button Prompts", "Simboli dei pulsanti" },
+    { "Which buttons the Modern interface shows (HUD, menus, title screen).\nAutomatic follows the device you used last.", "Quali pulsanti mostra l'interfaccia Moderna (HUD, menu, schermata del titolo).\nAutomatici segue il dispositivo che hai usato per ultimo." },
+    { "Automatic (last device used)", "Automatici (ultimo dispositivo usato)" },
+    { "Keyboard and mouse", "Tastiera e mouse" },
+    { "Xbox", "Xbox" },
+    { "PlayStation", "PlayStation" },
+    { "Nintendo Switch", "Nintendo Switch" },
+    { "Nintendo 64 (original)", "Nintendo 64 (originali)" },
+    { "Camera Sensitivity", "Sensibilit" A_GRAVE " della telecamera" },
+    { "Speed of the camera with the mouse or the right stick, and of aiming.", "Velocit" A_GRAVE " della telecamera con il mouse o con la levetta destra, e della mira." },
+    { "Invert Vertical Camera", "Inverti l'asse verticale" },
+    { "Moving the mouse or the stick up looks down (like the original first-person view).", "Muovere il mouse o la levetta in alto fa guardare in basso (come la visuale originale in prima persona)." },
+    { "Mouse Pointer in Menus", "Puntatore del mouse nei menu" },
+    { "In pause, file select, title screen and dialogue choices the mouse becomes a pointer: point to select,\nclick to confirm. Off: the mouse stays captured and only the keys move the menu cursor.", "Nella pausa, nella selezione partita, nel titolo e nelle scelte dei dialoghi il mouse diventa un puntatore:\npunta per selezionare, clicca per confermare. Disattivato: il mouse resta catturato e il cursore dei menu\nsi muove solo con i tasti." },
+    { "Gyro Aiming", "Mira con giroscopio" },
+    { "Aim the bow, slingshot and hookshot (and look around in first person) by tilting a PlayStation or Switch\ncontroller. Recalibrated when turned on: keep the controller still.", "Mira con arco, fionda e rampino (e guarda intorno in prima persona) inclinando un controller PlayStation o\nSwitch. Viene ricalibrato quando lo attivi: tieni fermo il controller." },
+    { "No controller connected.", "Nessun controller collegato." },
+    { "Controller connected:", "Controller collegato:" },
+    { "Only with a modern control scheme.", "Solo con uno schema di controllo moderno." },
+    { "Only with the Mouse & keyboard scheme.", "Solo con lo schema Mouse e tastiera." },
+    { "Only with the Controller scheme.", "Solo con lo schema Controller." },
+    { "Page", "Pagina" },
+    { "Press to start", "Premi per iniziare" },
 } };
 
 // Indexed by the DoAction enum (z64.h). Original English labels; Italian added for the new UI.

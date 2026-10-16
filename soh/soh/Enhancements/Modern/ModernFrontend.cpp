@@ -7,6 +7,8 @@
 
 #include "ModernFileSelect.h"
 #include "ModernFonts.h"
+#include "ModernGlyphs.h"
+#include "ModernInput.h"
 #include "ModernPause.h"
 #include "ModernPlaceName.h"
 #include "ModernLayout.h"
@@ -115,12 +117,15 @@ void DrawTitlePrompt(ImDrawList* dl, const Rect& image, double now, bool reduced
         alpha *= 0.65f + 0.35f * std::sin(static_cast<float>(now) * 3.0f);
     }
 
-    const char* text = Tr(Str::TitlePressStart);
+    const bool n64 = Glyphs::IsN64Style();
+    // With the real button drawn next to it, the text no longer names the N64 buttons.
+    const char* text = Tr(n64 ? Str::TitlePressStart : Str::TitlePressToStart);
     const float textSize = 38.0f * u;
     const float glyph = 44.0f * u;
     const float pad = 14.0f * u;
     const float textW = TextWidth(textSize, text);
-    const float width = pad + glyph + pad * 0.8f + textW + pad * 1.4f;
+    const float glyphW = n64 ? glyph : Glyphs::Width(Glyphs::Button::Start, glyph);
+    const float width = pad + glyphW + pad * 0.8f + textW + pad * 1.4f;
     const float height = std::max(glyph, textSize) + pad;
     // Where the original "PRESS START" sits (y = 171 of 240).
     const float centerY = image.y + image.h * (171.0f + 8.0f) / 240.0f;
@@ -131,12 +136,16 @@ void DrawTitlePrompt(ImDrawList* dl, const Rect& image, double now, bool reduced
     dl->AddRect(min, max, Theme::Color(Theme::kAccent, alpha * 0.6f), height * 0.5f, 0, std::max(1.0f, 1.5f * u));
 
     const ImVec2 glyphCenter(min.x + pad + glyph * 0.5f, min.y + height * 0.5f);
-    dl->AddCircleFilled(glyphCenter, glyph * 0.5f, Theme::Color(Theme::Rgb{ 90, 90, 255 }, alpha), 32);
-    const float letterSize = glyph * 0.7f;
-    dl->AddText(FontForSize(letterSize), letterSize,
-                ImVec2(glyphCenter.x - TextWidth(letterSize, "A") * 0.5f, glyphCenter.y - letterSize * 0.55f),
-                Theme::Color(Theme::kTextPrimary, alpha), "A");
-    const ImVec2 textPos(glyphCenter.x + glyph * 0.5f + pad * 0.8f, min.y + (height - textSize) * 0.5f);
+    if (n64) {
+        dl->AddCircleFilled(glyphCenter, glyph * 0.5f, Theme::Color(Theme::Rgb{ 90, 90, 255 }, alpha), 32);
+        const float letterSize = glyph * 0.7f;
+        dl->AddText(FontForSize(letterSize), letterSize,
+                    ImVec2(glyphCenter.x - TextWidth(letterSize, "A") * 0.5f, glyphCenter.y - letterSize * 0.55f),
+                    Theme::Color(Theme::kTextPrimary, alpha), "A");
+    } else {
+        Glyphs::Draw(dl, min.x + pad, glyphCenter.y, glyph, Glyphs::Button::Start, alpha);
+    }
+    const ImVec2 textPos(min.x + pad + glyphW + pad * 0.8f, min.y + (height - textSize) * 0.5f);
     DrawShadowedText(dl, textSize, textPos, Theme::kTextPrimary, alpha, text);
 
     // Small credit line in the bottom-right corner, away from the original copyright.
@@ -170,6 +179,8 @@ static RegisterShipInitFunc initFunc(RegisterModernFrontend,
 } // namespace
 
 void FrontendWindow::Draw() {
+    // Clickable areas are registered again by whatever menu draws this frame.
+    Input::BeginHits();
     if (Pause::IsActive()) {
         Rect image;
         if (Overlay::ComputeGameImage(&image)) {
