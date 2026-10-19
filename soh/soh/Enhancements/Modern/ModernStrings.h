@@ -197,6 +197,8 @@ enum class Str : uint16_t {
     InputRequiresController,
     PauseHintPage,
     TitlePressToStart,
+    RenderAtmosphere,
+    RenderAtmosphereTooltip,
     COUNT
 };
 

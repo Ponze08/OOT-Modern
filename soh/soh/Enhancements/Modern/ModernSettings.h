@@ -37,6 +37,7 @@
 #define CVAR_MODERN_RENDER_SKY CVAR_MODERN("Render.Sky")
 #define CVAR_MODERN_RENDER_FOLIAGE CVAR_MODERN("Render.Foliage")
 #define CVAR_MODERN_RENDER_REFLECTIONS CVAR_MODERN("Render.Reflections")
+#define CVAR_MODERN_RENDER_ATMOSPHERE CVAR_MODERN("Render.Atmosphere")
 // QA only (not in the menu): 1 tints the surfaces the renderer treats as leaves
 #define CVAR_MODERN_RENDER_DEBUG CVAR_MODERN("Render.Debug")
 // Controls (ModernInput.h). Scheme is the menu choice, Applied what the mappings currently hold.
@@ -68,7 +69,7 @@ constexpr float kPanelOpacityDefault = 0.6f;
 
 // Every CVar owned by OOT Modern, used by "restore defaults" and ShipInit update paths (the input backups are
 // consumed by Input::ApplyScheme(Classic) first).
-constexpr std::array<const char*, 33> kAllCVars = {
+constexpr std::array<const char*, 34> kAllCVars = {
     CVAR_MODERN_MODE,          CVAR_MODERN_UI_SCALE,          CVAR_MODERN_REDUCED_MOTION,
     CVAR_MODERN_LANGUAGE,      CVAR_MODERN_HUD_HEARTS,        CVAR_MODERN_HUD_MAGIC,
     CVAR_MODERN_HUD_COUNTERS,  CVAR_MODERN_HUD_ACTION_PROMPTS, CVAR_MODERN_HUD_SHOW_VALUES,
@@ -79,6 +80,7 @@ constexpr std::array<const char*, 33> kAllCVars = {
     CVAR_MODERN_RENDER_GRASS,  CVAR_MODERN_RENDER_SKY, CVAR_MODERN_RENDER_FOLIAGE, CVAR_MODERN_RENDER_DEBUG,
     CVAR_MODERN_RENDER_REFLECTIONS, CVAR_MODERN_INPUT_SCHEME, CVAR_MODERN_INPUT_PROMPTS,
     CVAR_MODERN_INPUT_SENSITIVITY, CVAR_MODERN_INPUT_INVERT_Y, CVAR_MODERN_INPUT_POINTER, CVAR_MODERN_INPUT_GYRO,
+    CVAR_MODERN_RENDER_ATMOSPHERE,
 };
 
 UiMode GetUiMode();

@@ -157,6 +157,20 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
         dir[1] = y;
         dir[2] = horiz[1] / len * h;
     }
+    if (!outdoors && dir[1] < 0.6f) {
+        // Rooms: the key light keeps its direction across the floor but comes from at least ~37 degrees above the
+        // horizon, so characters always cast a readable shadow on the floor around them
+        float horiz[2] = { dir[0], dir[2] };
+        float len = std::sqrt(horiz[0] * horiz[0] + horiz[1] * horiz[1]);
+        if (len < 1e-3f) {
+            horiz[0] = 0.0f;
+            horiz[1] = 1.0f;
+            len = 1.0f;
+        }
+        dir[0] = horiz[0] / len * 0.8f;
+        dir[1] = 0.6f;
+        dir[2] = horiz[1] / len * 0.8f;
+    }
     p->sunDir[0] = dir[0];
     p->sunDir[1] = dir[1];
     p->sunDir[2] = dir[2];
@@ -169,9 +183,16 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
         p->fogColor[i] = Channel(lights.fogColor[i], 1.0f);
     }
     // Shadow darkness: full sun outdoors, fainter under the moon; indoors the room's main light casts soft shadows
-    // when it comes from above
+    // of the characters and objects (the room itself does not cast, see the renderer)
     const bool sunUp = l1.y >= l2.y;
-    p->sunColor[3] = outdoors ? (sunUp ? 0.85f : 0.55f) : (dir[1] > 0.3f ? 0.5f : 0.0f);
+    p->sunColor[3] = outdoors ? (sunUp ? 0.85f : 0.55f) : 0.55f;
+    // Pre-rendered places (fixed or pivoting picture, the side-scrolling castle courtyard): the floor is part of the
+    // picture and cannot receive real shadows, so the original round shadows stay
+    const Camera* camera = play->cameraPtrs[play->activeCamera];
+    if (camera != nullptr && (camera->setting == CAM_SET_PREREND_FIXED || camera->setting == CAM_SET_PREREND_PIVOT ||
+                              camera->setting == CAM_SET_PREREND_SIDE_SCROLL)) {
+        p->sunColor[3] = 0.0f;
+    }
 
     const float time = play->gameplayFrames / 20.0f;
     p->eye[0] = play->view.eye.x;
@@ -190,7 +211,8 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
     const int fx = std::clamp(CVarGetInteger(CVAR_MODERN_FX_LEVEL, 0), 0, 2);
     const bool relief = CVarGetInteger(CVAR_MODERN_RENDER_RELIEF, 1) != 0;
     p->lighting[0] = outdoors ? 0.9f : 0.75f;
-    p->lighting[1] = relief ? 4.0f : 0.0f;
+    // Gentler relief indoors: wall and floor textures of rooms are repeated close to the camera
+    p->lighting[1] = relief ? (outdoors ? 4.0f : 3.0f) : 0.0f;
     p->lighting[2] = 0.35f;
     p->lighting[3] = 0.3f;
 
@@ -198,7 +220,8 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
     static constexpr float kGrade[3] = { 0.0f, 0.6f, 1.0f };
     static constexpr float kSharpen[3] = { 0.0f, 0.35f, 0.5f };
     static constexpr float kVignette[3] = { 0.0f, 0.6f, 0.9f };
-    p->post[0] = CVarGetInteger(CVAR_MODERN_RENDER_AO, 1) != 0 ? 0.85f : 0.0f;
+    // Ambient occlusion: a little stronger and wider indoors, where corners and furniture give rooms their depth
+    p->post[0] = CVarGetInteger(CVAR_MODERN_RENDER_AO, 1) != 0 ? (outdoors ? 0.85f : 1.0f) : 0.0f;
     p->post[1] = kBloom[fx];
     p->post[2] = kGrade[fx];
     p->post[3] = kSharpen[fx];
@@ -206,7 +229,7 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
     const int shadows = std::clamp(CVarGetInteger(CVAR_MODERN_RENDER_SHADOWS, 1), 0, 2);
     p->extra[0] = (float)shadows;
     p->extra[1] = kVignette[fx];
-    p->extra[2] = outdoors ? 38.0f : 55.0f;
+    p->extra[2] = outdoors ? 38.0f : 65.0f;
     p->extra[3] = 2600.0f;
 
     Player* player = GET_PLAYER(play);
@@ -237,6 +260,15 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
     if (CVarGetInteger(CVAR_MODERN_RENDER_REFLECTIONS, 1) != 0) {
         p->reflect[0] = FloorShine(play->sceneNum, outdoors);
         p->reflect[1] = (outdoors && env.unk_EE[1] != 0) ? 0.7f : 0.0f;
+    }
+
+    // Atmosphere: light shafts from the sky and, indoors, from windows and doors; floating dust in rooms; eye
+    // adaptation (dark rooms and nights open up a little, as the eye would)
+    if (CVarGetInteger(CVAR_MODERN_RENDER_ATMOSPHERE, 1) != 0) {
+        p->atmosphere[0] = outdoors ? (sunUp ? 0.3f : 0.16f) : 0.42f;
+        p->atmosphere[1] = outdoors ? 0.0f : 1.0f;
+        p->atmosphere[2] = 1.0f;
+        p->atmosphere[3] = outdoors ? 2.0f : 0.62f; // indoors also relative to the room (renderer)
     }
 
     sProceduralSky = CVarGetInteger(CVAR_MODERN_RENDER_SKY, 1) != 0 && outdoors &&
@@ -331,6 +363,19 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
 
     // Same conditions the renderer uses to draw the shadow map
     sRealShadows = shadows > 0 && p->sunDir[1] > 0.08f && p->sunColor[3] > 0.0f;
+
+    // The lighting each room gets, once per room (QA)
+    static s16 sLoggedScene = -1;
+    static s8 sLoggedRoom = -1;
+    if (play->sceneNum != sLoggedScene || play->roomCtx.curRoom.num != sLoggedRoom) {
+        sLoggedScene = play->sceneNum;
+        sLoggedRoom = play->roomCtx.curRoom.num;
+        SPDLOG_INFO("OOT Modern renderer: scene {} room {} {}, key light ({:.2f} {:.2f} {:.2f}) colour ({:.2f} {:.2f} "
+                    "{:.2f}), ambient ({:.2f} {:.2f} {:.2f}), real shadows {}",
+                    play->sceneNum, play->roomCtx.curRoom.num, outdoors ? "outdoors" : "indoors", p->sunDir[0],
+                    p->sunDir[1], p->sunDir[2], p->sunColor[0], p->sunColor[1], p->sunColor[2], p->skyColor[0],
+                    p->skyColor[1], p->skyColor[2], sRealShadows ? 1 : 0);
+    }
 }
 
 void OnPlayDrawBegin() {

@@ -293,6 +293,11 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
     { "Only with the Controller scheme.", "Solo con lo schema Controller." },
     { "Page", "Pagina" },
     { "Press to start", "Premi per iniziare" },
+    { "Atmosphere", "Atmosfera" },
+    { "Light shafts from the sky, windows and doors, dust floating in the light of rooms, and eyes that adapt:\n"
+      "dark rooms and nights open up a little, bright scenes stay as they are.",
+      "Raggi di luce dal cielo, da finestre e porte, pulviscolo che fluttua nella luce delle stanze e occhi che\n"
+      "si adattano: stanze buie e notti un po' pi" U_GRAVE " leggibili, le scene luminose restano come sono." },
 } };
 
 // Indexed by the DoAction enum (z64.h). Original English labels; Italian added for the new UI.
