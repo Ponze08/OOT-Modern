@@ -6,6 +6,7 @@
 #include <libultraship/bridge/consolevariablebridge.h>
 
 #include "ModernFileSelect.h"
+#include "ModernDialogue.h"
 #include "ModernFonts.h"
 #include "ModernGlyphs.h"
 #include "ModernInput.h"
@@ -181,6 +182,7 @@ static RegisterShipInitFunc initFunc(RegisterModernFrontend,
 void FrontendWindow::Draw() {
     // Clickable areas are registered again by whatever menu draws this frame.
     Input::BeginHits();
+    Dialogue::DrawOverlay();
     if (Pause::IsActive()) {
         Rect image;
         if (Overlay::ComputeGameImage(&image)) {

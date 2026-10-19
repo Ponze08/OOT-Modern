@@ -15,6 +15,7 @@
 #include "soh/SaveManager.h"
 #include "soh/ResourceManagerHelpers.h"
 #include "soh/Enhancements/savestate_serialize.h"
+#include "soh/Enhancements/Modern/ModernDialogue.h"
 
 // #region SOH [NTSC] - Allows custom messages to work on japanese
 static bool sDisplayNextMessageAsEnglish = false;
@@ -1587,6 +1588,18 @@ void Message_DrawText(PlayState* play, Gfx** gfxP) {
                     Audio_PlaySfxGeneral(0, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
                                          &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
                 }
+                // #region SOH [OOT Modern] button icons drawn as the real input
+                {
+                    s16 modernAdvance = ModernDialogue_ButtonIcon(
+                        character, msgCtx->textPosX, msgCtx->textPosY, R_TEXT_CHAR_SCALE / 100.0f,
+                        msgCtx->textColorAlpha, (s16)(sFontWidths[character - ' '] * (R_TEXT_CHAR_SCALE / 100.0f)));
+                    if (modernAdvance > 0) {
+                        charTexIdx += FONT_CHAR_TEX_SIZE;
+                        msgCtx->textPosX += modernAdvance;
+                        break;
+                    }
+                }
+                // #endregion
                 Message_DrawTextChar(play, &font->charTexBuf[charTexIdx], &gfx);
                 charTexIdx += FONT_CHAR_TEX_SIZE;
 
@@ -4224,6 +4237,12 @@ void Message_DrawMain(PlayState* play, Gfx** p) {
                 g = msgCtx->ocarinaAction - OCARINA_ACTION_PLAYBACK_MINUET;
                 r = gOcarinaSongButtons[g].numButtons;
                 for (notePosX = R_OCARINA_NOTES_XPOS, i = 0; i < r; i++, notePosX += R_OCARINA_NOTES_XPOS_OFFSET) {
+                    // SOH [OOT Modern] staff notes drawn as the real input
+                    if (ModernDialogue_OcarinaNote(gOcarinaSongButtons[g].buttonsIndex[i], notePosX,
+                                                   R_OCARINA_NOTES_YPOS(gOcarinaSongButtons[g].buttonsIndex[i]), 150,
+                                                   true)) {
+                        continue;
+                    }
                     gDPPipeSync(gfx++);
                     gDPSetPrimColor(gfx++, 0, 0, 150, 150, 150, 150);
                     gDPSetEnvColor(gfx++, 10, 10, 10, 0);
@@ -4251,6 +4270,13 @@ void Message_DrawMain(PlayState* play, Gfx** p) {
                         if (sOcarinaNotesAlphaValues[i] >= 255) {
                             sOcarinaNotesAlphaValues[i] = 255;
                         }
+                    }
+
+                    // SOH [OOT Modern] staff notes drawn as the real input
+                    if (ModernDialogue_OcarinaNote(sOcarinaButtonIndexBuf[i], notePosX,
+                                                   R_OCARINA_NOTES_YPOS(sOcarinaButtonIndexBuf[i]),
+                                                   sOcarinaNotesAlphaValues[i], false)) {
+                        continue;
                     }
 
                     gDPPipeSync(gfx++);

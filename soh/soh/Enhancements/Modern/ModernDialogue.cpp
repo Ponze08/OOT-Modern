@@ -1,12 +1,23 @@
-// Modern message box background. The original text renderer (font, colours, timing, choices, icons) is
-// untouched: only the box behind it changes, drawn in the game's own display list so the text stays on top.
+// Modern message box background. The original text renderer (font, colours, timing, choices) is untouched: the
+// box behind it is drawn in the game's own display list so the text stays on top. The N64 button icons of the texts
+// and the ocarina staff notes are drawn as the real input (key, mouse button or pad glyph) by an ImGui overlay at
+// the positions the message renderer reports (ModernDialogue.h); the ocarina box gets a Modern staff.
+
+#include "ModernDialogue.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <vector>
+#include <imgui.h>
 #include <libultraship/bridge/consolevariablebridge.h>
 
+#include "ModernGlyphs.h"
+#include "ModernLayout.h"
+#include "ModernOverlay.h"
 #include "ModernSettings.h"
+#include "ModernTheme.h"
 #include "soh/Enhancements/game-interactor/GameInteractor.h"
 #include "soh/ShipInit.hpp"
 
@@ -15,6 +26,7 @@ extern "C" {
 #include "macros.h"
 #include "variables.h"
 #include "message_data_textbox_types.h"
+extern PlayState* gPlayState;
 }
 
 namespace Modern::Dialogue {
@@ -44,6 +56,31 @@ constexpr StyleColors kStyles[STYLE_COUNT] = {
 alignas(16) uint8_t sBoxTextures[STYLE_COUNT][kTexSize * kTexSize * 4];
 bool sTexturesReady = false;
 bool sOn = false;
+
+// Real-input prompts recorded while the game drew its latest frame, drawn by DrawOverlay.
+struct Mark {
+    Glyphs::Button button;
+    float x;      // text icon: left edge of the character cell; note: centre (320x240 units)
+    float y;      // centre
+    float height; // 320x240 units
+    float alpha;
+    bool centred;
+    bool demo;
+};
+std::vector<Mark> sMarks;
+
+// Ocarina staff of the latest frame (the box itself is drawn in the display list).
+struct Staff {
+    bool visible = false;
+    float alpha = 0.0f;
+} sStaff;
+
+// Width of each prompt in 320x240 units, measured by the overlay (the text layout uses the previous frame's value).
+std::array<float, 16> sAdvance = {};
+
+bool TextGlyphsWanted() {
+    return sOn && !Glyphs::IsN64Style();
+}
 
 float Smoothstep(float edge0, float edge1, float x) {
     const float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
@@ -141,15 +178,24 @@ void DrawBox(Gfx** p, const MessageContext* msgCtx) {
 
 void RegisterModernDialogue() {
     sOn = IsModernMode() && CVarGetInteger(CVAR_MODERN_FRONTEND_DIALOGUE, 1) != 0;
+    sMarks.clear();
+    sStaff.visible = false;
 
+    COND_HOOK(OnPlayDrawBegin, sOn, []() {
+        sMarks.clear();
+        sStaff.visible = false;
+    });
     COND_VB_SHOULD(VB_RENDER_MESSAGE_BOX, sOn, {
         MessageContext* msgCtx = va_arg(args, MessageContext*);
         Gfx** gfx = va_arg(args, Gfx**);
-        // The ocarina box carries the staff lines in its texture: keep it.
-        if (msgCtx->textBoxType != TEXTBOX_TYPE_OCARINA) {
-            DrawBox(gfx, msgCtx);
-            *should = false;
+        // The ocarina box loses its N64 staff texture and treble clef: the overlay draws a Modern staff over it.
+        DrawBox(gfx, msgCtx);
+        if (msgCtx->textBoxType == TEXTBOX_TYPE_OCARINA) {
+            const int target = std::max<int>(msgCtx->textboxColorAlphaTarget, 1);
+            sStaff.visible = true;
+            sStaff.alpha = std::clamp(msgCtx->textboxColorAlphaCurrent / static_cast<float>(target), 0.0f, 1.0f);
         }
+        *should = false;
     });
 }
 
@@ -157,4 +203,86 @@ static RegisterShipInitFunc initFunc(RegisterModernDialogue, { CVAR_MODERN_MODE,
 
 } // namespace
 
+void DrawOverlay() {
+    if (!sOn || gPlayState == nullptr || gPlayState->msgCtx.msgMode == MSGMODE_NONE ||
+        (sMarks.empty() && !sStaff.visible)) {
+        return;
+    }
+    Layout::Rect image;
+    if (!Overlay::ComputeGameImage(&image)) {
+        return;
+    }
+    ImDrawList* dl = Overlay::Begin("OOT Modern Dialogue", image);
+    const float unit = image.h / 240.0f; // screen pixels per 320x240 unit
+
+    if (sStaff.visible) {
+        // Five lines across the notes (R_OCARINA_NOTES_YPOS: note tops 170 C-Up .. 190 A, 16 tall), no clef
+        const float x0 = R_OCARINA_NOTES_XPOS - 10.0f;
+        const float x1 = R_OCARINA_NOTES_XPOS + 7.0f * R_OCARINA_NOTES_XPOS_OFFSET + 26.0f;
+        const float top = R_OCARINA_NOTES_YPOS(OCARINA_BTN_C_UP) + 8.0f - 2.0f;
+        const float bottom = R_OCARINA_NOTES_YPOS(OCARINA_BTN_A) + 8.0f + 2.0f;
+        for (int i = 0; i < 5; i++) {
+            const float y = top + (bottom - top) * i / 4.0f;
+            const Layout::Point a = Layout::N64ToScreen(image, x0, y);
+            const Layout::Point b = Layout::N64ToScreen(image, x1, y);
+            dl->AddLine(ImVec2(a.x, a.y), ImVec2(b.x, b.y), Theme::Color(Theme::kAccent, sStaff.alpha * 0.45f),
+                        std::max(1.0f, unit * 0.35f));
+        }
+    }
+
+    for (const Mark& m : sMarks) {
+        const float h = m.height * unit;
+        const float w = Glyphs::Width(m.button, h);
+        const Layout::Point p = Layout::N64ToScreen(image, m.x, m.y);
+        const float left = m.centred ? p.x - w * 0.5f : p.x + unit * 0.5f;
+        if (m.centred) {
+            const Theme::Rgb head = m.button == Glyphs::Button::A ? Theme::Rgb{ 90, 150, 255 } : Theme::Rgb{ 255, 214, 60 };
+            dl->AddCircleFilled(ImVec2(p.x, p.y), std::max(w, h) * 0.62f,
+                                Theme::Color(head, m.alpha * (m.demo ? 0.18f : 0.38f)), 28);
+        }
+        if (m.demo) {
+            // Notes of a song being taught: a dimmed prompt
+            Glyphs::Draw(dl, left, p.y, h, m.button, m.alpha * 0.55f);
+        } else {
+            Glyphs::Draw(dl, left, p.y, h, m.button, m.alpha);
+        }
+        if (!m.centred) {
+            sAdvance[static_cast<size_t>(m.button)] = w / unit + 1.5f;
+        }
+    }
+    Overlay::End();
+}
+
 } // namespace Modern::Dialogue
+
+using namespace Modern;
+
+extern "C" int16_t ModernDialogue_ButtonIcon(uint8_t character, int16_t x, int16_t y, float charScale, uint8_t alpha,
+                                             int16_t originalAdvance) {
+    if (!Dialogue::TextGlyphsWanted() || character < 0x9F || character > 0xAA || character == 0xA9) {
+        return 0;
+    }
+    static constexpr Glyphs::Button kButtons[] = {
+        Glyphs::Button::A,  Glyphs::Button::B,  Glyphs::Button::CItems, Glyphs::Button::L,     Glyphs::Button::R,
+        Glyphs::Button::Z,  Glyphs::Button::CUp, Glyphs::Button::CDown, Glyphs::Button::CLeft, Glyphs::Button::CRight,
+    };
+    const Glyphs::Button button = character == 0xAA ? Glyphs::Button::Stick : kButtons[character - 0x9F];
+    const float cell = 16.0f * charScale;
+    Dialogue::sMarks.push_back(
+        { button, static_cast<float>(x), y + cell * 0.55f, cell * 0.92f, alpha / 255.0f, false, false });
+    const float measured = Dialogue::sAdvance[static_cast<size_t>(button)];
+    // Never narrower than the icon it replaces, never wide enough to push a line far out of its box
+    const float advance = std::clamp(measured, static_cast<float>(originalAdvance), originalAdvance * 2.6f);
+    return static_cast<int16_t>(std::lround(std::max(advance, static_cast<float>(originalAdvance))));
+}
+
+extern "C" bool ModernDialogue_OcarinaNote(uint8_t button, int16_t x, int16_t y, uint8_t alpha, bool demo) {
+    if (!Dialogue::sOn || button > OCARINA_BTN_C_UP) {
+        return false;
+    }
+    static constexpr Glyphs::Button kNotes[] = { Glyphs::Button::A, Glyphs::Button::CDown, Glyphs::Button::CRight,
+                                                 Glyphs::Button::CLeft, Glyphs::Button::CUp };
+    Dialogue::sMarks.push_back(
+        { kNotes[button], x + 8.0f, y + 8.0f, 13.0f, alpha / 255.0f, true, demo });
+    return true;
+}

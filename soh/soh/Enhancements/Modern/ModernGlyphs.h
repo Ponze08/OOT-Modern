@@ -28,6 +28,7 @@ enum class Button : uint8_t {
     DDown,
     DLeft,
     DRight,
+    Stick, // the control stick (movement keys on a keyboard)
 };
 
 // Width of the prompt at `height` pixels.

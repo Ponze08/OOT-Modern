@@ -9,6 +9,7 @@
 
 #include <imgui.h>
 #include <SDL2/SDL.h>
+#include <libultraship/bridge/consolevariablebridge.h>
 #include <libultraship/libultra/controller.h>
 #include <ship/Context.h>
 #include <ship/window/Window.h>
@@ -345,6 +346,64 @@ float DrawKeyCap(ImDrawList* dl, float x, float cy, float h, int scancode, float
     return w;
 }
 
+// The keys moving the control stick, up-left-down-right ("WASD"), from the stick mappings of port 1; empty when one
+// is missing or is not a single-letter key (arrows, keypad...)
+std::string StickKeysLabel() {
+    static const char* kDirs[4] = { "Up", "Left", "Down", "Right" };
+    std::string label;
+    for (const char* dir : kDirs) {
+        const std::string name = std::string("gSettings.Controllers.Port1.LeftStick.") + dir + "AxisDirectionMappingIds";
+        const std::string ids = CVarGetString(name.c_str(), "");
+        const size_t pos = ids.find("-KB");
+        if (pos == std::string::npos) {
+            return "";
+        }
+        const std::string key = KeyLabel(atoi(ids.c_str() + pos + 3));
+        if (key.size() != 1) {
+            return "";
+        }
+        label += key;
+    }
+    return label;
+}
+
+float StickWidth(PromptStyle style, float h) {
+    if (style == PromptStyle::Keyboard) {
+        const std::string label = StickKeysLabel();
+        if (!label.empty()) {
+            return std::max(h, TextW(h * 0.46f, label.c_str()) + h * 0.55f);
+        }
+    }
+    return h;
+}
+
+float DrawStick(ImDrawList* dl, float x, float cy, float h, PromptStyle style, float alpha) {
+    if (style == PromptStyle::Keyboard) {
+        const std::string label = StickKeysLabel();
+        if (!label.empty()) {
+            // One wide keycap naming the movement keys
+            const float w = StickWidth(style, h);
+            const ImVec2 min(x, cy - h * 0.5f);
+            const ImVec2 max(x + w, cy + h * 0.5f);
+            const float rounding = h * 0.22f;
+            dl->AddRectFilled(min, max, Theme::Color(Theme::kOutline, alpha * 0.9f), rounding);
+            dl->AddRectFilled(min, ImVec2(max.x, max.y - h * 0.1f), Theme::Color(kCapFill, alpha * 0.96f), rounding);
+            dl->AddRect(min, max, Theme::Color(kCapEdge, alpha * 0.85f), rounding, 0, std::max(1.0f, h * 0.055f));
+            CenteredText(dl, h * 0.46f, ImVec2((min.x + max.x) * 0.5f, cy - h * 0.04f), Theme::kTextPrimary, alpha,
+                         label.c_str());
+            return w;
+        }
+    }
+    // A thumbstick seen from above: base ring and raised cap
+    const ImVec2 c(x + h * 0.5f, cy);
+    const float line = std::max(1.0f, h * 0.055f);
+    dl->AddCircleFilled(c, h * 0.5f, Theme::Color(Theme::kOutline, alpha * 0.9f), 28);
+    dl->AddCircle(c, h * 0.5f - line * 0.5f, Theme::Color(kCapEdge, alpha * 0.6f), 28, line);
+    dl->AddCircleFilled(c, h * 0.3f, Theme::Color(kCapFill, alpha), 24);
+    dl->AddCircle(c, h * 0.3f, Theme::Color(kCapEdge, alpha * 0.9f), 24, line);
+    return h;
+}
+
 float DrawMouse(ImDrawList* dl, float x, float cy, float h, int which, float alpha) {
     const float w = h * 0.7f;
     const ImVec2 min(x, cy - h * 0.5f);
@@ -585,6 +644,9 @@ bool IsN64Style() {
 
 float Width(Button button, float height) {
     const PromptStyle style = Input::ResolvedPromptStyle();
+    if (button == Button::Stick) {
+        return StickWidth(style, height);
+    }
     if (button == Button::CItems && style != PromptStyle::N64) {
         float w = 0.0f;
         for (int i = 0; i < 3; i++) {
@@ -597,6 +659,9 @@ float Width(Button button, float height) {
 
 float Draw(ImDrawList* dl, float x, float centerY, float height, Button button, float alpha) {
     const PromptStyle style = Input::ResolvedPromptStyle();
+    if (button == Button::Stick) {
+        return DrawStick(dl, x, centerY, height, style, alpha);
+    }
     if (button == Button::CItems && style != PromptStyle::N64) {
         float cursor = x;
         for (int i = 0; i < 3; i++) {
