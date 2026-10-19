@@ -18,6 +18,10 @@
 #include <vector>
 #include <list>
 #include <stack>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <thread>
 #include "fast/resource/type/Light.h"
 
 #ifndef _LANGUAGE_C
@@ -74,6 +78,413 @@ std::stack<std::string> currentDir;
 namespace Fast {
 
 static UcodeHandlers ucode_handler_index = ucode_f3dex2;
+
+// With Modern texture quality on, some 2D pictures are rebuilt at 4x before upload. The N64 showed them 1:1 on a
+// 320x240 screen; a modern display magnifies them 4-9 times, which turns every texel into a visible step.
+// - title pictures and lettering, between a G_MODERN MODERN_UI_UPSCALE "on" and "off" from the game
+// - the pictures of pre-rendered rooms (S2DEX backgrounds)
+constexpr int MODERN_UI_UPSCALE = 4;
+
+// QA (Modern render debug mode 5): world triangles counted by why they miss the modern path, logged once a second.
+// 0 modern, 1 no depth test, 2 primitive depth, 3 framebuffer, 4 orthographic, 5 rectangle, 6 invisible
+static bool sQaModernReasons = false;
+static uint32_t sQaModernTris[7] = {};
+static uint32_t sQaNoDepthModeL = 0;
+static uint32_t sQaNoDepthGeometry = 0;
+static uint32_t sQaFrames = 0;
+enum ModernUpscaleMode { UPSCALE_OFF, UPSCALE_TITLE, UPSCALE_ROOM };
+static int sModernUiUpscale = UPSCALE_OFF;
+
+namespace {
+
+struct UiImage {
+    int w;
+    int h;
+    std::vector<float> px; // RGBA, 0..1
+
+    UiImage(int width, int height) : w(width), h(height), px((size_t)width * height * 4, 0.0f) {
+    }
+    float* At(int x, int y) {
+        return &px[((size_t)y * w + x) * 4];
+    }
+    const float* At(int x, int y) const {
+        return &px[((size_t)y * w + x) * 4];
+    }
+    const float* AtClamped(int x, int y) const {
+        return At(std::clamp(x, 0, w - 1), std::clamp(y, 0, h - 1));
+    }
+    // Clamped to the image keeping the parity of each coordinate (the known lattice of a 2x upscale in progress)
+    const float* AtLattice(int x, int y) const {
+        while (x < 0) {
+            x += 2;
+        }
+        while (x >= w) {
+            x -= 2;
+        }
+        while (y < 0) {
+            y += 2;
+        }
+        while (y >= h) {
+            y -= 2;
+        }
+        return At(std::max(x, 0), std::max(y, 0));
+    }
+};
+
+// How a picture is rebuilt. Title pictures are clean drawings: every edge is followed and steepened. Rooms are
+// JPEG renders full of fine grain: only strong edges are followed and steepened, the grain is left as it is
+// (following it turns it into brush strokes).
+struct UiRebuild {
+    float edgeGradient; // gradient sum (0..255 scale) from which an edge direction is trusted; 0: always
+    float steepen;      // edge steepening strength
+    float steepenFrom;  // local colour range where steepening starts...
+    float steepenFull;  // ...and where it is complete (both 0: everywhere)
+    float denoise;      // colour difference that still counts as noise (0: no denoising)
+};
+
+constexpr UiRebuild kRebuildTitle = { 0.0f, 0.6f, 0.0f, 0.0f, 0.0f };
+constexpr UiRebuild kRebuildRoom = { 450.0f, 0.6f, 0.16f, 0.32f, 0.05f };
+
+// Runs body(y0, y1) over row ranges on a few threads (each pass of the rebuild works row by row)
+template <typename Body> void UiParallelRows(int rows, const Body& body) {
+    const int threads = std::clamp((int)std::thread::hardware_concurrency(), 1, 8);
+    if (threads == 1 || rows < 64) {
+        body(0, rows);
+        return;
+    }
+    std::vector<std::thread> pool;
+    const int chunk = (rows + threads - 1) / threads;
+    for (int y0 = 0; y0 < rows; y0 += chunk) {
+        const int y1 = std::min(rows, y0 + chunk);
+        pool.emplace_back([&body, y0, y1] { body(y0, y1); });
+    }
+    for (std::thread& t : pool) {
+        t.join();
+    }
+}
+
+float UiKey(const float* p) {
+    return (p[0] * 0.3f + p[1] * 0.55f + p[2] * 0.15f + p[3] * 0.5f) * 255.0f;
+}
+
+void UiCubic(const float* p0, const float* p1, const float* p2, const float* p3, float* out) {
+    for (int c = 0; c < 4; c++) {
+        out[c] = (-p0[c] + 9.0f * p1[c] + 9.0f * p2[c] - p3[c]) * (1.0f / 16.0f);
+    }
+}
+
+// Interpolates along the edge, not across it. g1, g2: change along directions 1 and 2; a, b: cubic interpolations
+// along them. Below edgeGradient the change is grain, not an edge, and both directions count the same.
+void UiPick(float g1, float g2, const float* a, const float* b, float edgeGradient, float* out) {
+    float dir[4];
+    if (1.0f + g1 > 1.15f * (1.0f + g2)) {
+        std::copy(b, b + 4, dir);
+    } else if (1.0f + g2 > 1.15f * (1.0f + g1)) {
+        std::copy(a, a + 4, dir);
+    } else {
+        const float w1 = 1.0f / (1.0f + g1 * g1 * g1 * g1 * g1);
+        const float w2 = 1.0f / (1.0f + g2 * g2 * g2 * g2 * g2);
+        for (int c = 0; c < 4; c++) {
+            dir[c] = (w1 * a[c] + w2 * b[c]) / (w1 + w2);
+        }
+    }
+    const float s =
+        edgeGradient > 0.0f ? std::clamp((std::max(g1, g2) - edgeGradient * 0.5f) / (edgeGradient * 0.5f), 0.0f, 1.0f)
+                            : 1.0f;
+    for (int c = 0; c < 4; c++) {
+        out[c] = (a[c] + b[c]) * 0.5f * (1.0f - s) + dir[c] * s;
+    }
+}
+
+// Edge-directed 2x (directional cubic convolution interpolation, Zhou et al. 2012): diagonal and curved edges come out
+// smooth instead of as steps. Source texel (x, y) lands on (2x, 2y).
+UiImage UiDcci2x(const UiImage& src, float edgeGradient) {
+    UiImage dst(src.w * 2, src.h * 2);
+    std::vector<float> key((size_t)src.w * src.h);
+    for (int y = 0; y < src.h; y++) {
+        for (int x = 0; x < src.w; x++) {
+            const float* p = src.At(x, y);
+            key[(size_t)y * src.w + x] = UiKey(p);
+            std::copy(p, p + 4, dst.At(x * 2, y * 2));
+        }
+    }
+    auto k = [&](int x, int y) {
+        return key[(size_t)std::clamp(y, 0, src.h - 1) * src.w + std::clamp(x, 0, src.w - 1)];
+    };
+    // Centres of 2x2 texel blocks, along one of the diagonals
+    UiParallelRows(src.h, [&](int y0, int y1) {
+        for (int y = y0; y < y1; y++) {
+            for (int x = 0; x < src.w; x++) {
+                float g45 = 0.0f;
+                float g135 = 0.0f;
+                for (int j = -1; j <= 1; j++) {
+                    for (int i = -1; i <= 1; i++) {
+                        g45 += std::fabs(k(x + i, y + j + 1) - k(x + i + 1, y + j));
+                        g135 += std::fabs(k(x + i, y + j) - k(x + i + 1, y + j + 1));
+                    }
+                }
+                float d45[4];
+                float d135[4];
+                UiCubic(src.AtClamped(x - 1, y + 2), src.AtClamped(x, y + 1), src.AtClamped(x + 1, y),
+                        src.AtClamped(x + 2, y - 1), d45);
+                UiCubic(src.AtClamped(x - 1, y - 1), src.AtClamped(x, y), src.AtClamped(x + 1, y + 1),
+                        src.AtClamped(x + 2, y + 2), d135);
+                UiPick(g45, g135, d45, d135, edgeGradient, dst.At(x * 2 + 1, y * 2 + 1));
+            }
+        }
+    });
+    // The rest, horizontally or vertically between the samples known so far (reads only those, so in place is fine)
+    std::vector<float> dkey((size_t)dst.w * dst.h);
+    for (int y = 0; y < dst.h; y++) {
+        for (int x = y & 1; x < dst.w; x += 2) {
+            dkey[(size_t)y * dst.w + x] = UiKey(dst.At(x, y));
+        }
+    }
+    auto kd = [&](int x, int y) {
+        const float* p = dst.AtLattice(x, y);
+        return dkey[(size_t)(p - dst.px.data()) / 4];
+    };
+    UiParallelRows(dst.h, [&](int y0, int y1) {
+        for (int y = y0; y < y1; y++) {
+            for (int x = (y + 1) & 1; x < dst.w; x += 2) {
+                float gh = 0.0f;
+                float gv = 0.0f;
+                for (int j = -2; j <= 2; j += 2) {
+                    for (int i = -3; i <= 1; i += 2) {
+                        gh += std::fabs(kd(x + i, y + j) - kd(x + i + 2, y + j));
+                        gv += std::fabs(kd(x + j, y + i) - kd(x + j, y + i + 2));
+                    }
+                }
+                for (int j = -1; j <= 1; j += 2) {
+                    for (int i = -2; i <= 0; i += 2) {
+                        gh += std::fabs(kd(x + i, y + j) - kd(x + i + 2, y + j));
+                        gv += std::fabs(kd(x + j, y + i) - kd(x + j, y + i + 2));
+                    }
+                }
+                float hv[4];
+                float vv[4];
+                UiCubic(dst.AtLattice(x - 3, y), dst.AtLattice(x - 1, y), dst.AtLattice(x + 1, y),
+                        dst.AtLattice(x + 3, y), hv);
+                UiCubic(dst.AtLattice(x, y - 3), dst.AtLattice(x, y - 1), dst.AtLattice(x, y + 1),
+                        dst.AtLattice(x, y + 3), vv);
+                UiPick(gh, gv, hv, vv, edgeGradient, dst.At(x, y));
+            }
+        }
+    });
+    for (float& v : dst.px) {
+        v = std::clamp(v, 0.0f, 1.0f);
+    }
+    return dst;
+}
+
+// Catmull-Rom upscale, for lettering only a few texels tall (an edge-directed guess bends letters that small)
+UiImage UiCubicUp(const UiImage& src, int f) {
+    auto weights = [](float t, float* w) {
+        w[0] = (-t * t * t + 2.0f * t * t - t) * 0.5f;
+        w[1] = (3.0f * t * t * t - 5.0f * t * t + 2.0f) * 0.5f;
+        w[2] = (-3.0f * t * t * t + 4.0f * t * t + t) * 0.5f;
+        w[3] = (t * t * t - t * t) * 0.5f;
+    };
+    UiImage wide(src.w * f, src.h);
+    for (int x = 0; x < wide.w; x++) {
+        const float pos = (x + 0.5f) / f - 0.5f;
+        const int i0 = (int)std::floor(pos);
+        float w[4];
+        weights(pos - i0, w);
+        for (int y = 0; y < src.h; y++) {
+            float* o = wide.At(x, y);
+            for (int n = 0; n < 4; n++) {
+                const float* p = src.AtClamped(i0 - 1 + n, y);
+                for (int c = 0; c < 4; c++) {
+                    o[c] += p[c] * w[n];
+                }
+            }
+        }
+    }
+    UiImage dst(src.w * f, src.h * f);
+    for (int y = 0; y < dst.h; y++) {
+        const float pos = (y + 0.5f) / f - 0.5f;
+        const int i0 = (int)std::floor(pos);
+        float w[4];
+        weights(pos - i0, w);
+        for (int x = 0; x < dst.w; x++) {
+            float* o = dst.At(x, y);
+            for (int n = 0; n < 4; n++) {
+                const float* p = wide.AtClamped(x, i0 - 1 + n);
+                for (int c = 0; c < 4; c++) {
+                    o[c] += p[c] * w[n];
+                }
+            }
+            for (int c = 0; c < 4; c++) {
+                o[c] = std::clamp(o[c], 0.0f, 1.0f);
+            }
+        }
+    }
+    return dst;
+}
+
+// Pushes each value away from the middle of its 3x3 neighbourhood, within the neighbourhood's range: edges get steeper
+// along the smooth contours found above, without halos
+void UiSteepen(UiImage& img, const UiRebuild& how) {
+    for (int it = 0; it < 2; it++) {
+        const UiImage src = img;
+        UiParallelRows(img.h, [&](int y0, int y1) {
+            for (int y = y0; y < y1; y++) {
+                for (int x = 0; x < img.w; x++) {
+                    float mn[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+                    float mx[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+                    for (int j = -1; j <= 1; j++) {
+                        for (int i = -1; i <= 1; i++) {
+                            const float* p = src.AtClamped(x + i, y + j);
+                            for (int c = 0; c < 4; c++) {
+                                mn[c] = std::min(mn[c], p[c]);
+                                mx[c] = std::max(mx[c], p[c]);
+                            }
+                        }
+                    }
+                    float strength = how.steepen;
+                    if (how.steepenFull > how.steepenFrom) {
+                        const float range = std::max({ mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2] });
+                        strength *= std::clamp((range - how.steepenFrom) / (how.steepenFull - how.steepenFrom),
+                                               0.0f, 1.0f);
+                    }
+                    float* o = img.At(x, y);
+                    for (int c = 0; c < 4; c++) {
+                        const float mid = (mn[c] + mx[c]) * 0.5f;
+                        o[c] = std::clamp(mid + (o[c] - mid) * (1.0f + strength), mn[c], mx[c]);
+                    }
+                }
+            }
+        });
+    }
+}
+
+// Pre-rendered rooms are JPEG pictures shown in 16-bit colour: ringing around edges and 5-bit colour bands. An
+// edge-preserving 3x3 blend evens them out before the edges are rebuilt.
+void UiDenoise(UiImage& img, float sigma) {
+    const UiImage src = img;
+    UiParallelRows(img.h, [&](int y0, int y1) {
+        for (int y = y0; y < y1; y++) {
+            for (int x = 0; x < img.w; x++) {
+                const float* c = src.At(x, y);
+                float acc[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+                float wsum = 0.0f;
+                for (int j = -1; j <= 1; j++) {
+                    for (int i = -1; i <= 1; i++) {
+                        const float* n = src.AtClamped(x + i, y + j);
+                        const float diff =
+                            std::max({ std::fabs(n[0] - c[0]), std::fabs(n[1] - c[1]), std::fabs(n[2] - c[2]) }) /
+                            sigma;
+                        const float w =
+                            std::exp(-diff * diff) * ((i == 0 && j == 0) ? 1.0f : (i == 0 || j == 0) ? 0.6f : 0.4f);
+                        for (int k = 0; k < 4; k++) {
+                            acc[k] += n[k] * w;
+                        }
+                        wsum += w;
+                    }
+                }
+                float* o = img.At(x, y);
+                for (int k = 0; k < 4; k++) {
+                    o[k] = acc[k] / wsum;
+                }
+            }
+        }
+    });
+}
+
+constexpr int kUiUpscale = 4;
+
+void UiUpscale(const uint8_t* rgba, int w, int h, int mode, std::vector<uint8_t>& out) {
+    const UiRebuild& how = mode == UPSCALE_ROOM ? kRebuildRoom : kRebuildTitle;
+    // I textures carry the same value as colour and coverage: kept as is. Others are premultiplied so that transparent
+    // texels do not bleed their colour into the new edges.
+    bool intensity = true;
+    for (size_t i = 0; i < (size_t)w * h && intensity; i++) {
+        const uint8_t* p = rgba + i * 4;
+        intensity = p[0] == p[3] && p[1] == p[3] && p[2] == p[3];
+    }
+    UiImage img(w, h);
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        float rgb[3];
+        for (int c = 0; c < 3; c++) {
+            rgb[c] = rgba[i * 4 + c] / 255.0f;
+        }
+        float a = rgba[i * 4 + 3] / 255.0f;
+        if (mode == UPSCALE_TITLE && !intensity && a > 0.02f) {
+            // The title logo was drawn over a dark screen and its body is partly see-through; over a bright modern
+            // scene the field would show through the letters. The body (anything but the white glow around it)
+            // becomes opaque with the colour it had over black; the glow keeps its transparency.
+            const float t = std::clamp((std::min({ rgb[0], rgb[1], rgb[2] }) - 0.667f) / 0.255f, 0.0f, 1.0f);
+            const float body = 1.0f - t * t * (3.0f - 2.0f * t);
+            for (float& v : rgb) {
+                v *= 1.0f - body + a * body;
+            }
+            a += (1.0f - a) * body;
+        }
+        for (int c = 0; c < 3; c++) {
+            img.px[i * 4 + c] = rgb[c] * (intensity ? 1.0f : a);
+        }
+        img.px[i * 4 + 3] = a;
+    }
+    if (how.denoise > 0.0f) {
+        UiDenoise(img, how.denoise);
+    }
+    UiImage big(1, 1);
+    if (std::min(w, h) >= 32) {
+        const UiImage dcci = UiDcci2x(UiDcci2x(img, how.edgeGradient), how.edgeGradient);
+        // Source texel x landed on 4x; its centre belongs at 4x + 1.5
+        big = UiImage(dcci.w, dcci.h);
+        for (int y = 0; y < big.h; y++) {
+            for (int x = 0; x < big.w; x++) {
+                const float* p = dcci.AtClamped(x - 2, y - 2);
+                std::copy(p, p + 4, big.At(x, y));
+            }
+        }
+    } else {
+        big = UiCubicUp(img, kUiUpscale);
+    }
+    UiSteepen(big, how);
+
+    out.resize((size_t)big.w * big.h * 4);
+    for (int y = 0; y < big.h; y++) {
+        for (int x = 0; x < big.w; x++) {
+            const float* p = big.At(x, y);
+            uint8_t* o = &out[((size_t)y * big.w + x) * 4];
+            const float a = std::clamp(p[3], 0.0f, 1.0f);
+            for (int c = 0; c < 3; c++) {
+                float v;
+                if (intensity) {
+                    v = p[c];
+                } else if (a > 0.02f) {
+                    v = p[c] / a;
+                } else {
+                    // Transparent: the colour the original has there, as the original would blend it at its edges
+                    const int sx = std::min(x / kUiUpscale, w - 1);
+                    const int sy = std::min(y / kUiUpscale, h - 1);
+                    v = rgba[((size_t)sy * w + sx) * 4 + c] / 255.0f;
+                }
+                o[c] = (uint8_t)(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+            }
+            o[3] = (uint8_t)(a * 255.0f + 0.5f);
+        }
+    }
+}
+
+void UploadTextureUi(GfxRenderingAPI* rapi, bool modernQuality, const uint8_t* rgba, uint32_t width,
+                     uint32_t height) {
+    if (!modernQuality || sModernUiUpscale == UPSCALE_OFF || width < 4 || height < 4 || width > 512 || height > 512) {
+        rapi->UploadTexture(rgba, width, height);
+        return;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    std::vector<uint8_t> big;
+    UiUpscale(rgba, (int)width, (int)height, sModernUiUpscale, big);
+    rapi->UploadTexture(big.data(), width * kUiUpscale, height * kUiUpscale);
+    SPDLOG_INFO("Modern: rebuilt a {}x{} picture at {}x in {:.1f} ms", width, height, kUiUpscale,
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+}
+
+} // namespace
 
 const static uint32_t f3dex2AttrHandler[] = {
     F3DEX2_G_MTX_PROJECTION, F3DEX2_G_MTX_LOAD,  F3DEX2_G_MTX_PUSH,  F3DEX_G_MTX_NOPUSH,
@@ -670,7 +1081,7 @@ void Interpreter::ImportTextureRgba16(int tile, bool importReplacement) {
         }
     }
 
-    mRapi->UploadTexture(mTexUploadBuffer, width, height);
+    UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
 }
 
 void Interpreter::ImportTextureRgba32(int tile, bool importReplacement) {
@@ -737,7 +1148,7 @@ void Interpreter::ImportTextureRgba32(int tile, bool importReplacement) {
             i++;
         }
     }
-    mRapi->UploadTexture(mTexUploadBuffer, width, height);
+    UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
 }
 
 void Interpreter::ImportTextureIA4(int tile, bool importReplacement) {
@@ -782,7 +1193,7 @@ void Interpreter::ImportTextureIA4(int tile, bool importReplacement) {
         }
     }
 
-    mRapi->UploadTexture(mTexUploadBuffer, width, height);
+    UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
 }
 
 void Interpreter::ImportTextureIA8(int tile, bool importReplacement) {
@@ -824,7 +1235,7 @@ void Interpreter::ImportTextureIA8(int tile, bool importReplacement) {
         }
     }
 
-    mRapi->UploadTexture(mTexUploadBuffer, width, height);
+    UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
 }
 
 void Interpreter::ImportTextureIA16(int tile, bool importReplacement) {
@@ -874,7 +1285,7 @@ void Interpreter::ImportTextureIA16(int tile, bool importReplacement) {
         }
     }
 
-    mRapi->UploadTexture(mTexUploadBuffer, width, height);
+    UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
 }
 
 void Interpreter::ImportTextureI4(int tile, bool importReplacement) {
@@ -926,7 +1337,7 @@ void Interpreter::ImportTextureI4(int tile, bool importReplacement) {
         }
     }
 
-    mRapi->UploadTexture(mTexUploadBuffer, width, height);
+    UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
 }
 
 void Interpreter::ImportTextureI8(int tile, bool importReplacement) {
@@ -966,7 +1377,7 @@ void Interpreter::ImportTextureI8(int tile, bool importReplacement) {
         }
     }
 
-    mRapi->UploadTexture(mTexUploadBuffer, width, height);
+    UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
 }
 
 void Interpreter::ImportTextureCi4(int tile, bool importReplacement) {
@@ -1055,7 +1466,7 @@ void Interpreter::ImportTextureCi4(int tile, bool importReplacement) {
         }
     }
 
-    mRapi->UploadTexture(mTexUploadBuffer, width, height);
+    UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
 }
 
 void Interpreter::ImportTextureCi8(int tile, bool importReplacement) {
@@ -1132,7 +1543,7 @@ void Interpreter::ImportTextureCi8(int tile, bool importReplacement) {
         height = tile_h;
     }
 
-    mRapi->UploadTexture(mTexUploadBuffer, width, height);
+    UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
 }
 
 void Interpreter::ImportTextureImg(int tile, bool importReplacement) {
@@ -1448,7 +1859,7 @@ void Interpreter::ImportTextureMask(int i, int tile) {
         }
     }
 
-    mRapi->UploadTexture(mTexUploadBuffer, width, height);
+    UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
 }
 
 void Interpreter::NormalizeVector(float v[3]) {
@@ -1803,8 +2214,11 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
 
     // if (rand()%2) return;
 
-    // Modern renderer: opaque, depth-writing world triangles cast sun shadows, including those outside the view
-    if (mModernWorld && !is_rect && !mFbActive) {
+    // Modern renderer: opaque, depth-writing world triangles cast sun shadows, including those outside the view.
+    // Indoors only characters and objects (geometry the game lights) cast: the room's own shell would put the whole
+    // room in the shadow of its ceiling and walls.
+    if (mModernWorld && !is_rect && !mFbActive &&
+        (mModernParams.sunDir[3] > 0.5f || (mRsp->geometry_mode & G_LIGHTING) != 0)) {
         const uint32_t ol = mRdp->other_mode_l;
         const bool depthWrite = (mRsp->geometry_mode & G_ZBUFFER) == G_ZBUFFER && (ol & Z_CMP) == Z_CMP &&
                                 (ol & Z_UPD) == Z_UPD && (ol & ZMODE_DEC) != ZMODE_DEC && (ol & G_ZS_PRIM) == 0;
@@ -1964,8 +2378,26 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     // Modern renderer: perspective, depth-tested world geometry gets per-pixel lighting and casts sun shadows
     const bool modern = mModernWorld && depth_test && !is_rect && !invisible && !use_prim_depth && !mFbActive &&
                         (mRsp->P_matrix[0][3] != 0.0f || mRsp->P_matrix[1][3] != 0.0f || mRsp->P_matrix[2][3] != 0.0f);
+    if (sQaModernReasons && mModernWorld) {
+        const bool persp =
+            mRsp->P_matrix[0][3] != 0.0f || mRsp->P_matrix[1][3] != 0.0f || mRsp->P_matrix[2][3] != 0.0f;
+        const int reason = modern            ? 0
+                           : is_rect         ? 5
+                           : invisible       ? 6
+                           : mFbActive       ? 3
+                           : !persp          ? 4
+                           : use_prim_depth  ? 2
+                                             : 1;
+        sQaModernTris[reason]++;
+        if (reason == 1 && sQaNoDepthModeL == 0) {
+            sQaNoDepthModeL = mRdp->other_mode_l;
+            sQaNoDepthGeometry = mRsp->geometry_mode;
+        }
+    }
     if (modern) {
         cc_options |= SHADER_OPT_MODERN;
+    } else if (mModernTextureQuality) {
+        cc_options |= SHADER_OPT_UI_SHARP;
     }
 
     if (mRdp->loaded_texture[0].masked) {
@@ -2921,7 +3353,10 @@ void Interpreter::GfxDrawRectangle(int32_t ulx, int32_t uly, int32_t lrx, int32_
     uint32_t cycle_type = (mRdp->other_mode_h & (3U << G_MDSFT_CYCLETYPE));
 
     if (cycle_type == G_CYC_COPY) {
-        mRdp->other_mode_h = (mRdp->other_mode_h & ~(3U << G_MDSFT_TEXTFILT)) | G_TF_POINT;
+        // Copy mode does not filter on the N64; with the modern texture quality the image (pre-rendered rooms,
+        // interface art) is filtered and reconstructed instead of being enlarged block by block.
+        mRdp->other_mode_h = (mRdp->other_mode_h & ~(3U << G_MDSFT_TEXTFILT)) |
+                             (mModernTextureQuality ? G_TF_BILERP : G_TF_POINT);
     }
 
     // U10.2 coordinates
@@ -3241,13 +3676,19 @@ void Interpreter::Gfxs2dexBgCopy(F3DuObjBg* bg) {
     }
 
     SUPPORT_CHECK(bg->b.imageSiz == G_IM_SIZ_16b);
+    ModernNotePrerender(bg->b.frameX / 4.0f, bg->b.frameY / 4.0f, (bg->b.frameX + bg->b.imageW) / 4.0f,
+                        (bg->b.frameY + bg->b.imageH) / 4.0f);
     GfxDpSetTextureImage(G_IM_FMT_RGBA, G_IM_SIZ_16b, 0, nullptr, texFlags, rawTexMetadata, (void*)data);
     GfxDpSetTile(G_IM_FMT_RGBA, G_IM_SIZ_16b, 0, 0, G_TX_LOADTILE, 0, 0, 0, 0, 0, 0, 0);
     GfxDpLoadBlock(G_TX_LOADTILE, 0, 0, (bg->b.imageW * bg->b.imageH >> 4) - 1, 0);
     GfxDpSetTile(bg->b.imageFmt, G_IM_SIZ_16b, bg->b.imageW >> 4, 0, G_TX_RENDERTILE, bg->b.imagePal, 0, 0, 0, 0, 0, 0);
     GfxDpSetTileSize(G_TX_RENDERTILE, 0, 0, bg->b.imageW, bg->b.imageH);
+    // Pre-rendered rooms: with Modern texture quality the picture is rebuilt at 4x like the title pictures
+    const int upscale = sModernUiUpscale;
+    sModernUiUpscale = UPSCALE_ROOM;
     GfxDpTextureRectangle(bg->b.frameX, bg->b.frameY, bg->b.frameX + bg->b.imageW - 4, bg->b.frameY + bg->b.imageH - 4,
                           G_TX_RENDERTILE, uls, bg->b.imageY << 3, dsdx, 1 << 10, false);
+    sModernUiUpscale = upscale;
 }
 
 void Interpreter::Gfxs2dexBg1cyc(F3DuObjBg* bg) {
@@ -3281,6 +3722,8 @@ void Interpreter::Gfxs2dexBg1cyc(F3DuObjBg* bg) {
         ulsRect = (bg->b.imageW - bg->b.imageX) << 3;
     }
 
+    ModernNotePrerender(bg->b.frameX / 4.0f, bg->b.frameY / 4.0f, (bg->b.frameX + bg->b.frameW) / 4.0f,
+                        (bg->b.frameY + bg->b.frameH) / 4.0f);
     GfxDpSetTextureImage(bg->b.imageFmt, bg->b.imageSiz, bg->b.imageW >> 2, nullptr, texFlags, rawTexMetadata,
                          (void*)data);
     GfxDpSetTile(bg->b.imageFmt, bg->b.imageSiz, 0, 0, G_TX_LOADTILE, 0, 0, 0, 0, 0, 0, 0);
@@ -3289,8 +3732,11 @@ void Interpreter::Gfxs2dexBg1cyc(F3DuObjBg* bg) {
                  bg->b.imagePal, 0, 0, 0, 0, 0, 0);
     GfxDpSetTileSize(G_TX_RENDERTILE, 0, 0, bg->b.imageW, bg->b.imageH);
 
+    const int upscale = sModernUiUpscale;
+    sModernUiUpscale = UPSCALE_ROOM;
     GfxDpTextureRectangle(bg->b.frameX, bg->b.frameY, bg->b.frameW, bg->b.frameH, G_TX_RENDERTILE, ulsRect,
                           bg->b.imageY << 3, dsdxRect, 1 << 10, false);
+    sModernUiUpscale = upscale;
 }
 
 void Interpreter::Gfxs2dexRecyCopy(F3DuObjSprite* spr) {
@@ -4355,6 +4801,9 @@ bool gfx_modern_handler_custom(F3DGfx** cmd0) {
         case MODERN_WORLD_OPAQUE_END:
             gfx->ModernWorldOpaqueEnd();
             break;
+        case MODERN_UI_UPSCALE:
+            sModernUiUpscale = cmd->words.w1 != 0 ? UPSCALE_TITLE : UPSCALE_OFF;
+            break;
         default:
             break;
     }
@@ -5082,8 +5531,13 @@ void Interpreter::ModernWorldBegin(const ModernSceneParams* params) {
         return;
     }
     mModernParams = *params;
+    sQaModernReasons = mModernParams.debug[0] > 4.5f && mModernParams.debug[0] < 5.5f;
+    if (sQaModernReasons) {
+        mModernParams.debug[0] = 0.0f; // counting only, no tint
+    }
     mModernWorld = true;
     mModernView.valid = false;
+    memset(mModernPrerender, 0, sizeof(mModernPrerender));
     if (mModernGroundDirty) {
         mRapi->ModernSetGround(mModernGround.data(), mModernGround.size() / 12);
         mModernGroundDirty = false;
@@ -5112,8 +5566,29 @@ void Interpreter::ModernWorldEnd() {
         return;
     }
     mModernWorld = false;
+    if (sQaModernReasons && ++sQaFrames % 60 == 0) {
+        SPDLOG_INFO("Modern QA: world triangles modern {} no-depth {} prim-depth {} framebuffer {} ortho {} rect {} "
+                    "invisible {}; first no-depth other_mode_l {:08x} geometry {:08x}",
+                    sQaModernTris[0], sQaModernTris[1], sQaModernTris[2], sQaModernTris[3], sQaModernTris[4],
+                    sQaModernTris[5], sQaModernTris[6], sQaNoDepthModeL, sQaNoDepthGeometry);
+        memset(sQaModernTris, 0, sizeof(sQaModernTris));
+        sQaNoDepthModeL = 0;
+        sQaNoDepthGeometry = 0;
+    }
+    memcpy(mModernView.prerender, mModernPrerender, sizeof(mModernPrerender));
     mRapi->ModernEndWorld(mModernParams, mModernView);
     ModernInvalidateState();
+}
+
+// N64 screen rectangle (320x240 units) of a pre-rendered background, kept as render target uv for the post pass
+void Interpreter::ModernNotePrerender(float x0, float y0, float x1, float y1) {
+    if (!mModernWorld || mFbActive) {
+        return;
+    }
+    mModernPrerender[0] = (AdjXForAspectRatio(x0 / 160.0f - 1.0f) + 1.0f) * 0.5f;
+    mModernPrerender[1] = y0 / 240.0f;
+    mModernPrerender[2] = (AdjXForAspectRatio(x1 / 160.0f - 1.0f) + 1.0f) * 0.5f;
+    mModernPrerender[3] = y1 / 240.0f;
 }
 
 void Interpreter::RegisterFbTexture(const void* cpuAddr, int fbId) {
@@ -5304,6 +5779,7 @@ void Interpreter::RunGuiOnly() {
 
 void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_replacements) {
     SpReset();
+    sModernUiUpscale = UPSCALE_OFF;
 
     mGetPixelDepthPending.clear();
     mGetPixelDepthCached.clear();
@@ -5587,6 +6063,7 @@ void gfx_cc_get_features(uint64_t shader_id0, uint64_t shader_id1, struct CCFeat
     cc_features->opt_grayscale = (shader_id1 & SHADER_OPT(GRAYSCALE)) != 0;
     cc_features->opt_prim_depth = (shader_id1 & SHADER_OPT(PRIM_DEPTH)) != 0;
     cc_features->opt_modern = (shader_id1 & SHADER_OPT_MODERN) != 0;
+    cc_features->opt_ui_sharp = (shader_id1 & SHADER_OPT_UI_SHARP) != 0;
 
     cc_features->clamp[0][0] = shader_id1 & SHADER_OPT(TEXEL0_CLAMP_S);
     cc_features->clamp[0][1] = shader_id1 & SHADER_OPT(TEXEL0_CLAMP_T);
@@ -5675,6 +6152,7 @@ extern "C" void gfx_modern_set_texture_quality(int quality) {
     if (gfx == nullptr || gfx->mRapi == nullptr) {
         return;
     }
+    gfx->mModernTextureQuality = quality > 0 && gfx->mRapi->ModernSupported();
     if (gfx->mRapi->ModernSetTextureQuality(quality)) {
         gfx_texture_cache_clear();
         gfx_shader_cache_clear();

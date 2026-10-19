@@ -660,6 +660,18 @@ void GfxRenderingAPIDX11::UploadTexture(const uint8_t* rgba32_buf, uint32_t widt
     ThrowIfFailed(
         mDevice->CreateTexture2D(&texture_desc, resource_data, texture_data->texture.ReleaseAndGetAddressOf()));
 
+    // Cut-out art: some fully transparent texels and almost no half-transparent ones
+    {
+        uint32_t clear = 0, extreme = 0;
+        for (uint32_t t = 0; t < width * height; t++) {
+            const uint8_t a = rgba32_buf[t * 4 + 3];
+            clear += a < 16 ? 1 : 0;
+            extreme += (a < 16 || a > 239) ? 1 : 0;
+        }
+        const float n = (float)(width * height);
+        texture_data->crisp_alpha = n > 0.0f && clear >= n * 0.03f && extreme >= n * 0.88f;
+    }
+
     // Modern renderer material hints: 1 = see-through parts, 2 = green, 4 = grey (tinted by the game's colours),
     // 8 = olive / yellow-green
     texture_data->modern_class = 0;
@@ -848,6 +860,7 @@ void GfxRenderingAPIDX11::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, siz
                     mPerDrawCbData.mTextures[i].width = mTextures[mCurrentTextureIds[i]].width;
                     mPerDrawCbData.mTextures[i].height = mTextures[mCurrentTextureIds[i]].height;
                     mPerDrawCbData.mTextures[i].linear_filtering = mTextures[mCurrentTextureIds[i]].linear_filtering;
+                    mPerDrawCbData.mTextures[i].flags = mTextures[mCurrentTextureIds[i]].crisp_alpha ? 1u : 0u;
                     textures_changed = true;
                 }
 
@@ -1521,6 +1534,7 @@ std::string gfx_direct3d_common_build_shader(size_t& numFloats, const CCFeatures
         { "o_grayscale", cc_features.opt_grayscale },
         { "o_prim_depth", cc_features.opt_prim_depth },
         { "o_modern", cc_features.opt_modern },
+        { "o_ui_sharp", cc_features.opt_ui_sharp },
         { "o_textures", M_ARRAY(cc_features.usedTextures, bool, 2) },
         { "o_masks", M_ARRAY(cc_features.used_masks, bool, 2) },
         { "o_blend", M_ARRAY(cc_features.used_blend, bool, 2) },

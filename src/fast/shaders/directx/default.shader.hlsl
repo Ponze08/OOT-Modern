@@ -83,13 +83,65 @@ float random(in float3 value) {
 // Original author: ArthurCarvalho
 // Based on GLSL implementation by twinaphex, mupen64plus-libretro project.
 
-@if((o_three_point_filtering || o_modern) && (o_textures[0] || o_textures[1]))
+@if((o_three_point_filtering || o_modern || o_ui_sharp) && (o_textures[0] || o_textures[1]))
 cbuffer PerDrawCB : register(b1) {
     struct {
         uint width;
         uint height;
         bool linear_filtering;
+        uint flags; // 1: cut-out art with crisp alpha edges
     } textures[2];
+}
+@end
+
+@if((o_modern || o_ui_sharp) && (o_textures[0] || o_textures[1]))
+// Magnified textures are reconstructed with a Catmull-Rom filter (sharper than bilinear, smooth cut-out edges);
+// minified ones keep the mipmapped, anisotropic sampling
+float4 ModernSampleSharp(Texture2D tex, SamplerState smp, float2 uv, bool linearFilter) {
+    float4 regular = tex.Sample(smp, uv);
+    uint w, h;
+    tex.GetDimensions(w, h);
+    float2 size = float2(w, h);
+    float2 footprint = max(abs(ddx(uv * size)), abs(ddy(uv * size)));
+    float texelsPerPixel = max(footprint.x, footprint.y);
+    if (!linearFilter || texelsPerPixel > 0.9) {
+        return regular;
+    }
+    float2 samplePos = uv * size;
+    float2 tp1 = floor(samplePos - 0.5) + 0.5;
+    float2 f = samplePos - tp1;
+    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    float2 w3 = f * f * (-0.5 + 0.5 * f);
+    float2 w12 = w1 + w2;
+    float2 tp0 = (tp1 - 1.0) / size;
+    float2 tp3 = (tp1 + 2.0) / size;
+    float2 tp12 = (tp1 + w2 / w12) / size;
+    float4 r = tex.SampleLevel(smp, float2(tp0.x, tp0.y), 0) * w0.x * w0.y;
+    r += tex.SampleLevel(smp, float2(tp12.x, tp0.y), 0) * w12.x * w0.y;
+    r += tex.SampleLevel(smp, float2(tp3.x, tp0.y), 0) * w3.x * w0.y;
+    r += tex.SampleLevel(smp, float2(tp0.x, tp12.y), 0) * w0.x * w12.y;
+    r += tex.SampleLevel(smp, float2(tp12.x, tp12.y), 0) * w12.x * w12.y;
+    r += tex.SampleLevel(smp, float2(tp3.x, tp12.y), 0) * w3.x * w12.y;
+    r += tex.SampleLevel(smp, float2(tp0.x, tp3.y), 0) * w0.x * w3.y;
+    r += tex.SampleLevel(smp, float2(tp12.x, tp3.y), 0) * w12.x * w3.y;
+    r += tex.SampleLevel(smp, float2(tp3.x, tp3.y), 0) * w3.x * w3.y;
+    return lerp(saturate(r), regular, smoothstep(0.6, 0.9, texelsPerPixel));
+}
+@end
+
+@if(o_ui_sharp && (o_textures[0] || o_textures[1]))
+// Cut-out art (logos, icons, letters) enlarged several times: the alpha edge is re-sharpened to about one screen
+// pixel, like a distance-field font, instead of a soft or stair-stepped border.
+float4 UiCrispAlpha(float4 c, Texture2D tex, float2 uv) {
+    uint w, h;
+    tex.GetDimensions(w, h);
+    float2 fp = max(abs(ddx(uv * float2(w, h))), abs(ddy(uv * float2(w, h))));
+    float pixelsPerTexel = 1.0 / max(max(fp.x, fp.y), 0.0001);
+    float k = clamp(pixelsPerTexel * 0.6, 1.0, 8.0);
+    c.a = saturate((c.a - 0.5) * k + 0.5);
+    return c;
 }
 @end
 
@@ -154,41 +206,6 @@ float ModernNoise(float2 p) {
     float2 u = f * f * (3.0 - 2.0 * f);
     return lerp(lerp(ModernHash(i), ModernHash(i + float2(1.0, 0.0)), u.x),
                 lerp(ModernHash(i + float2(0.0, 1.0)), ModernHash(i + float2(1.0, 1.0)), u.x), u.y);
-}
-
-// Magnified textures are reconstructed with a Catmull-Rom filter (sharper than bilinear, smooth cut-out edges);
-// minified ones keep the mipmapped, anisotropic sampling
-float4 ModernSampleSharp(Texture2D tex, SamplerState smp, float2 uv, bool linearFilter) {
-    float4 regular = tex.Sample(smp, uv);
-    uint w, h;
-    tex.GetDimensions(w, h);
-    float2 size = float2(w, h);
-    float2 footprint = max(abs(ddx(uv * size)), abs(ddy(uv * size)));
-    float texelsPerPixel = max(footprint.x, footprint.y);
-    if (!linearFilter || texelsPerPixel > 0.9) {
-        return regular;
-    }
-    float2 samplePos = uv * size;
-    float2 tp1 = floor(samplePos - 0.5) + 0.5;
-    float2 f = samplePos - tp1;
-    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
-    float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
-    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
-    float2 w3 = f * f * (-0.5 + 0.5 * f);
-    float2 w12 = w1 + w2;
-    float2 tp0 = (tp1 - 1.0) / size;
-    float2 tp3 = (tp1 + 2.0) / size;
-    float2 tp12 = (tp1 + w2 / w12) / size;
-    float4 r = tex.SampleLevel(smp, float2(tp0.x, tp0.y), 0) * w0.x * w0.y;
-    r += tex.SampleLevel(smp, float2(tp12.x, tp0.y), 0) * w12.x * w0.y;
-    r += tex.SampleLevel(smp, float2(tp3.x, tp0.y), 0) * w3.x * w0.y;
-    r += tex.SampleLevel(smp, float2(tp0.x, tp12.y), 0) * w0.x * w12.y;
-    r += tex.SampleLevel(smp, float2(tp12.x, tp12.y), 0) * w12.x * w12.y;
-    r += tex.SampleLevel(smp, float2(tp3.x, tp12.y), 0) * w3.x * w12.y;
-    r += tex.SampleLevel(smp, float2(tp0.x, tp3.y), 0) * w0.x * w3.y;
-    r += tex.SampleLevel(smp, float2(tp12.x, tp3.y), 0) * w12.x * w3.y;
-    r += tex.SampleLevel(smp, float2(tp3.x, tp3.y), 0) * w3.x * w3.y;
-    return lerp(saturate(r), regular, smoothstep(0.6, 0.9, texelsPerPixel));
 }
 
 Texture2D<float> g_shadowMap : register(t6);
@@ -321,6 +338,10 @@ float3 ModernLight(float3 base, float3 P, float3 N, float3 Nv, float3 faceN, flo
         }
     }
     c += pointLight;
+    if (m_debug.x > 3.5) {
+        // QA: sun / room light shadow (black = in shadow) over a dimmed scene
+        return base * 0.15 + ModernShadow(P, faceN) * 0.85;
+    }
     if (m_debug.x > 2.5) {
         // QA: point light contribution in red over a dimmed scene
         return base * 0.25 + float3(saturate(dot(pointLight, float3(1.0, 1.0, 1.0)) * 4.0), 0.0, 0.0);
@@ -490,8 +511,13 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
                     @end
                 }
             @else
-                @if(o_modern && !o_masks[i])
+                @if((o_modern || o_ui_sharp) && !o_masks[i])
                     float4 texVal@{i} = ModernSampleSharp(g_texture@{i}, g_sampler@{i}, tc@{i}, textures[@{i}].linear_filtering);
+                    @if(o_ui_sharp)
+                        if ((textures[@{i}].flags & 1u) != 0u) {
+                            texVal@{i} = UiCrispAlpha(texVal@{i}, g_texture@{i}, tc@{i});
+                        }
+                    @end
                 @else
                     float4 texVal@{i} = g_texture@{i}.Sample(g_sampler@{i}, tc@{i});
                 @end
@@ -628,7 +654,10 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
         mFoliage = (!mActor && (mMaterial > 0.5 && mMaterial < 1.5 || mMaterial > 2.5 && mGreen)) ? 1.0 : 0.0;
         mN = normalize(lerp(mN, normalize(mN + float3(0.0, 0.8, 0.0)), mFoliage * 0.5));
         texel.rgb = ModernLight(texel.rgb * mDetailShade, mP, mN, mNv, mFaceN, mV, mLit, mActor, mFoliage);
-        if (m_debug.x > 1.5 && m_debug.x < 2.5) {
+        if (m_debug.x > 5.5) {
+            // QA: everything drawn through the modern path, magenta for characters and objects, green for scenery
+            texel.rgb = mActor ? float3(1.0, 0.0, 1.0) : float3(0.0, 1.0, 0.2);
+        } else if (m_debug.x > 1.5 && m_debug.x < 2.5) {
             // QA: r = magnification, g = roughness, b = detail amount
             texel.rgb = mDebugDetail;
         } else if (m_debug.x > 0.5) {

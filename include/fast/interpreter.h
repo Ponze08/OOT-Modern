@@ -88,6 +88,9 @@ enum class ShaderOpts {
 #define SHADER_OPT(opt) ((uint64_t)(1 << static_cast<int>(ShaderOpts::opt)))
 // Modern renderer world geometry (above the 16-bit shader id that starts at bit 17).
 constexpr uint64_t SHADER_OPT_MODERN = (uint64_t)1 << 40;
+// Everything else (2D rectangles, interface, pre-rendered backgrounds) while the modern texture quality is on:
+// magnified textures are reconstructed sharply and cut-out art keeps crisp edges.
+constexpr uint64_t SHADER_OPT_UI_SHARP = (uint64_t)1 << 41;
 #endif
 
 struct ColorCombinerKey {
@@ -117,6 +120,7 @@ struct CCFeatures {
     bool opt_grayscale;
     bool opt_prim_depth;
     bool opt_modern;
+    bool opt_ui_sharp;
     bool usedTextures[2];
     bool used_masks[2];
     bool used_blend[2];
@@ -571,9 +575,12 @@ class Interpreter {
     // Modern renderer (fast/modern_render.h)
     void ModernWorldBegin(const ModernSceneParams* params);
     void ModernWorldEnd();
+    void ModernNotePrerender(float x0, float y0, float x1, float y1);
     void ModernWorldOpaqueEnd();
     void ModernInvalidateState();
     bool mModernWorld = false;
+    bool mModernTextureQuality = false; // gfx_modern_set_texture_quality
+    float mModernPrerender[4] = {};      // pre-rendered background of the current world pass (target uv)
     ModernSceneParams mModernParams{};
     ModernViewInfo mModernView{};
     // World-space triangles (9 floats each) that cast sun shadows; the previous pass's list draws the shadow map

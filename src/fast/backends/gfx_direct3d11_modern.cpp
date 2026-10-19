@@ -70,6 +70,10 @@ struct ModernPostCB {
     float grade[4];
     float misc[4];
     float ssr[4]; // floor shine, wetness, reflection texture width, height
+    float shafts[4];     // strength, light position (uv x, y), visibility
+    float exposure[4];   // key (0 off), lowest, highest, adaptation step
+    float prerender[4];  // pre-rendered background rectangle (uv)
+    float shaftColor[4]; // rgb, w: brightness above which pixels give shafts besides the sky
 };
 
 struct ModernPassCB {
@@ -102,6 +106,10 @@ cbuffer PostCB : register(b0) {
     float4 grade;      // amount, saturation, contrast, vignette
     float4 misc;       // sharpening, ambient occlusion texture size
     float4 ssr;        // floor shine, wetness, reflection texture size
+    float4 shafts;     // strength, light position (uv), visibility
+    float4 exposure;   // key (0 off), lowest, highest, adaptation step
+    float4 prerender;  // pre-rendered background rectangle (uv x0, y0, x1, y1); empty when x1 <= x0
+    float4 shaftColor; // rgb, w: brightness above which pixels give shafts besides the sky
 };
 
 cbuffer PassCB : register(b1) {
@@ -118,6 +126,9 @@ Texture2D<float> g_depth : register(t1);
 Texture2D g_aux : register(t2);
 Texture2D g_src : register(t3);
 Texture2D g_refl : register(t4);
+Texture2D g_blur : register(t5);
+Texture2D g_exposure : register(t6);
+Texture2D g_shafts : register(t7);
 SamplerState g_linear : register(s0);
 SamplerState g_point : register(s1);
 
@@ -258,6 +269,9 @@ float4 PSUp(VSOut i) : SV_Target {
     return float4(c * (passParams.x / 16.0), 1.0);
 }
 
+)"
+// (split: MSVC limits each string literal to 16 KB)
+R"(
 float3 Grade(float3 c, float2 uv) {
     float amount = grade.x;
     float3 s = c * c * (3.0 - 2.0 * c);
@@ -389,10 +403,103 @@ float4 PSReflect(VSOut i) : SV_Target {
     return float4(col, saturate(amount * (0.3 + 0.7 * F) * hit));
 }
 
+)"
+// (split: MSVC limits each string literal to 16 KB)
+R"(
+// Light shafts (quarter resolution): the sky, and very bright openings indoors, smeared towards the light
+float ShaftSource(float2 uv, float threshold) {
+    float3 c = g_scene.SampleLevel(g_linear, uv, 0).rgb;
+    float l = dot(c, float3(0.2126, 0.7152, 0.0722));
+    float sky = LoadDepth(int2(uv * target.xy)) >= 0.99999 ? smoothstep(0.2, 0.6, l) : 0.0;
+    return max(sky, smoothstep(threshold, threshold + 0.12, l));
+}
+
+float4 PSShafts(VSOut i) : SV_Target {
+    const int kSteps = 48;
+    float2 lightUv = shafts.yz;
+    float visibility = shafts.w;
+    float sourceThreshold = shaftColor.w;
+    if (shafts.y < -5.0) {
+        // Indoors: rays leave the bright openings (windows, doors), from the centre of what is bright on screen
+        float4 e = g_aux.Load(int3(0, 0, 0));
+        float4 o = g_aux.Load(int3(1, 0, 0));
+        lightUv = e.ba;
+        visibility = saturate(o.r * 8.0);
+        sourceThreshold = o.g;
+    }
+    float2 stepUv = (lightUv - i.uv) * (0.85 / kSteps);
+    float2 uv = i.uv + stepUv * Ign(i.pos.xy);
+    float weight = 1.0;
+    float sum = 0.0;
+    [loop] for (int k = 0; k < kSteps; k++) {
+        if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
+            break;
+        }
+        sum += ShaftSource(uv, sourceThreshold) * weight;
+        weight *= 0.96;
+        uv += stepUv;
+    }
+    return float4(sum * (1.0 / 18.0) * shafts.x * visibility, 0.0, 0.0, 1.0);
+}
+
+// Eye adaptation (1x1): log-average brightness of the 3D view, eased towards the exposure that brings it to the key
+// 2x1 output. Pixel 0: exposure, average brightness, centre of the bright openings (uv).
+// Pixel 1: share of the view taken by bright openings, brightness above which a pixel counts as an opening.
+float4 PSExposure(VSOut i) : SV_Target {
+    float sum = 0.0;
+    float wsum = 0.0;
+    [loop] for (int y = 0; y < 16; y++) {
+        [loop] for (int x = 0; x < 16; x++) {
+            float2 cell = (float2(x, y) + 0.5) / 16.0;
+            float2 uv = (viewport.xy + cell * viewport.zw) * target.zw;
+            float l = dot(g_src.SampleLevel(g_linear, uv, 0).rgb, float3(0.2126, 0.7152, 0.0722));
+            float2 q = cell - 0.5;
+            float w = (l > 0.004 ? 1.0 : 0.0) * (1.0 - dot(q, q) * 1.5);
+            sum += log(max(l, 0.004)) * w;
+            wsum += w;
+        }
+    }
+    float avg = wsum > 0.0 ? exp(sum / wsum) : 0.3;
+    // Openings are much brighter than the room around them (a white wall is not a window)
+    float threshold = min(max(shaftColor.w, avg * 2.2), 0.95);
+    float bright = 0.0;
+    float2 centre = float2(0.0, 0.0);
+    [loop] for (int y2 = 0; y2 < 16; y2++) {
+        [loop] for (int x2 = 0; x2 < 16; x2++) {
+            float2 cell = (float2(x2, y2) + 0.5) / 16.0;
+            float2 uv = (viewport.xy + cell * viewport.zw) * target.zw;
+            float l = dot(g_src.SampleLevel(g_linear, uv, 0).rgb, float3(0.2126, 0.7152, 0.0722));
+            float b = smoothstep(threshold, threshold + 0.15, l);
+            bright += b;
+            centre += uv * b;
+        }
+    }
+    if (i.pos.x >= 1.0) {
+        return float4(bright / 256.0, threshold, 0.0, 1.0);
+    }
+    float wanted = exposure.x > 0.0 ? clamp(exposure.x / max(avg, 0.004), exposure.y, exposure.z) : 1.0;
+    float prev = g_aux.Load(int3(0, 0, 0)).r;
+    prev = prev > 0.0 ? prev : wanted;
+    float2 c2 = bright > 0.0 ? centre / bright : float2(0.5, 0.5);
+    return float4(lerp(prev, wanted, exposure.w > 0.0 ? exposure.w : 1.0), avg, c2);
+}
+
 float4 PSComposite(VSOut i) : SV_Target {
     int2 p = int2(i.pos.xy);
     float3 c = SceneAt(p);
-    if (misc.x > 0.0) {
+    // Pre-rendered rooms: beside the 4:3 picture, a blurred and darker extension of it instead of black bars
+    bool bar = prerender.z > prerender.x && (i.uv.x < prerender.x || i.uv.x > prerender.z);
+    if (bar) {
+        float2 suv = float2(lerp(prerender.x, prerender.z, i.uv.x), lerp(prerender.y, prerender.w, i.uv.y));
+        float2 t = target.zw * 24.0;
+        float3 fill = g_blur.SampleLevel(g_linear, suv + float2(-t.x, -t.y), 0).rgb +
+                      g_blur.SampleLevel(g_linear, suv + float2(t.x, -t.y), 0).rgb +
+                      g_blur.SampleLevel(g_linear, suv + float2(-t.x, t.y), 0).rgb +
+                      g_blur.SampleLevel(g_linear, suv + float2(t.x, t.y), 0).rgb;
+        float edge = i.uv.x < prerender.x ? prerender.x - i.uv.x : i.uv.x - prerender.z;
+        c = fill * 0.25 * 0.62 * lerp(0.7, 1.0, smoothstep(0.0, 0.05, edge));
+    }
+    if (!bar && misc.x > 0.0) {
         // Contrast-adaptive sharpening
         float3 n = SceneAt(p + int2(0, -1));
         float3 s = SceneAt(p + int2(0, 1));
@@ -405,17 +512,27 @@ float4 PSComposite(VSOut i) : SV_Target {
         c = saturate((c + (n + s + e + w) * wgt) / (1.0 + 4.0 * wgt));
     }
     float d = LoadDepth(p);
-    if (d < 0.99999 && ao.x > 0.0) {
+    if (!bar && d < 0.99999 && ao.x > 0.0) {
         float dist = length(WorldPos(p + 0.5, d) - eye.xyz);
         float fade = 1.0 - smoothstep(ao.z, ao.w, dist);
         c *= lerp(1.0, AoAt(i.uv, dist), ao.x * fade);
     }
-    if (ssr.x > 0.0 || ssr.y > 0.0) {
+    if (!bar && (ssr.x > 0.0 || ssr.y > 0.0)) {
         float4 r = g_refl.SampleLevel(g_linear, i.uv, 0);
         c = lerp(c, r.rgb, r.a);
     }
     if (bloom.z > 0.0) {
         c += g_src.SampleLevel(g_linear, i.uv, 0).rgb * bloom.z;
+    }
+    if (shafts.x > 0.0) {
+        float s = g_shafts.SampleLevel(g_linear, i.uv, 0).r;
+        c += shaftColor.rgb * s * (1.0 - 0.5 * saturate(dot(c, float3(0.333, 0.333, 0.333))));
+    }
+    if (exposure.x > 0.0) {
+        // Exposure that keeps white white: dark rooms and nights open up, highlights do not clip
+        float e = g_exposure.Load(int3(0, 0, 0)).r;
+        e = e > 0.0 ? e : 1.0;
+        c = c * e / (1.0 + c * (e - 1.0));
     }
     c = Grade(c, i.uv);
     c += (Ign(i.pos.xy) - 0.5) / 255.0;
@@ -1204,6 +1321,113 @@ float4 PSLeaf(LeafOut i) : SV_Target {
 }
 )";
 
+// Matches cbuffer DustCB in kDustShader
+struct ModernDustCB {
+    float clipRow[4][4];
+    float eye[4];    // xyz: camera; w: time
+    float right[4];  // xyz: camera right; w: speck size
+    float up[4];     // xyz: camera up; w: size of the volume around the camera
+    float params[4]; // brightness, nearest, farthest, unused
+    float light[4];  // rgb: key light colour; w: share of the light also in shadow
+};
+
+// Floating dust indoors: specks drifting in a volume that wraps around the camera, bright where the room's main
+// light reaches them (shadow map), so they show up in the light coming through windows and doors
+const char* kDustShader = R"(
+cbuffer DustCB : register(b0) {
+    float4 clipRow[4];
+    float4 eye;
+    float4 right;
+    float4 up;
+    float4 params;
+    float4 light;
+};
+
+cbuffer ModernCB : register(b3) {
+    float4 m_sunDir;
+    float4 m_sunColor;
+    float4 m_skyColor;
+    float4 m_groundColor;
+    float4 m_eye;
+    float4 m_lighting;
+    float4 m_shadowRow[6];
+    float4 m_shadowParams;
+};
+
+Texture2D<float> g_shadowMap : register(t6);
+SamplerComparisonState g_shadowSampler : register(s6);
+
+float ModernShadow(float3 P) {
+    if (m_shadowParams.x < 0.5) {
+        return 1.0;
+    }
+    float4 p0 = float4(P, 1.0);
+    float3 s0 = float3(dot(m_shadowRow[0], p0), dot(m_shadowRow[1], p0), dot(m_shadowRow[2], p0));
+    float e0 = max(abs(s0.x * 4.0 - 1.0), abs(s0.y * 2.0 - 1.0));
+    if (e0 < 0.95 && s0.z < 1.0) {
+        return g_shadowMap.SampleCmpLevelZero(g_shadowSampler, s0.xy, s0.z);
+    }
+    float3 s1 = float3(dot(m_shadowRow[3], p0), dot(m_shadowRow[4], p0), dot(m_shadowRow[5], p0));
+    float e1 = max(abs(s1.x * 4.0 - 3.0), abs(s1.y * 2.0 - 1.0));
+    if (e1 < 0.97 && s1.z < 1.0) {
+        return g_shadowMap.SampleCmpLevelZero(g_shadowSampler, s1.xy, s1.z);
+    }
+    return 1.0;
+}
+
+uint Hash(uint x) {
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+
+float Rand(inout uint s) {
+    s = Hash(s + 0x9e3779b9u);
+    return (s & 0xFFFFFFu) / 16777216.0;
+}
+
+struct DustOut {
+    float4 pos : SV_Position;
+    float2 uv : TEXCOORD0;
+    float3 world : TEXCOORD1;
+    float3 color : COLOR0;
+};
+
+DustOut VSDust(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    DustOut o;
+    uint seed = Hash(iid * 9781u + 17u);
+    float3 r = float3(Rand(seed), Rand(seed), Rand(seed));
+    float box = up.w;
+    float t = eye.w;
+    float3 drift = float3(sin(t * 0.21 + r.x * 6.283) * 7.0 + t * 0.6, -t * (1.2 + r.y * 1.6),
+                          cos(t * 0.17 + r.z * 6.283) * 7.0);
+    float3 local = frac(r + (drift - eye.xyz) / box) - 0.5;
+    float3 center = eye.xyz + local * box;
+    float2 corner = float2(vid & 1, vid >> 1) * 2.0 - 1.0;
+    float size = right.w * (0.55 + 0.9 * Rand(seed));
+    float3 p = center + (right.xyz * corner.x + up.xyz * corner.y) * size;
+    float4 q = float4(p, 1.0);
+    o.pos = float4(dot(clipRow[0], q), dot(clipRow[1], q), dot(clipRow[2], q), dot(clipRow[3], q));
+    o.uv = corner;
+    float dist = length(center - eye.xyz);
+    float fade = smoothstep(params.y, params.y * 2.0, dist) * (1.0 - smoothstep(params.z * 0.6, params.z, dist));
+    float twinkle = 0.65 + 0.35 * sin(t * (1.5 + r.x * 2.0) + r.z * 40.0);
+    o.world = center;
+    o.color = light.rgb * params.x * fade * twinkle;
+    return o;
+}
+
+float4 PSDust(DustOut i) : SV_Target {
+    float r2 = dot(i.uv, i.uv);
+    float a = exp(-r2 * 4.5) * saturate(1.0 - r2);
+    float lit = light.w + (1.0 - light.w) * ModernShadow(i.world);
+    return float4(i.color * a * lit, 0.0);
+}
+)";
+
 } // namespace
 
 FilteringMode GfxRenderingAPIDX11::EffectiveFilterMode() const {
@@ -1259,7 +1483,17 @@ bool GfxRenderingAPIDX11::ModernInit() {
     if (!makeCb(sizeof(ModernWorldCB), mModernWorldCb) || !makeCb(sizeof(ModernShadowCB), mModernShadowCb) ||
         !makeCb(sizeof(ModernPostCB), mModernPostCb) || !makeCb(sizeof(ModernPassCB), mModernPassCb) ||
         !makeCb(sizeof(ModernSkyCB), mModernSkyCb) || !makeCb(sizeof(ModernGrassCB), mModernGrassCb) ||
-        !makeCb(sizeof(ModernViewCB), mModernViewCb) || !makeCb(sizeof(ModernLeafCB), mModernLeafCb)) {
+        !makeCb(sizeof(ModernViewCB), mModernViewCb) || !makeCb(sizeof(ModernLeafCB), mModernLeafCb) ||
+        !makeCb(sizeof(ModernDustCB), mModernDustCb)) {
+        return false;
+    }
+    ComPtr<ID3DBlob> dustVs = ModernCompile(kDustShader, "VSDust", "vs_4_1", false);
+    ComPtr<ID3DBlob> dustPs = ModernCompile(kDustShader, "PSDust", "ps_4_1", false);
+    if (dustVs == nullptr || dustPs == nullptr ||
+        FAILED(mDevice->CreateVertexShader(dustVs->GetBufferPointer(), dustVs->GetBufferSize(), nullptr,
+                                           mModernDustVs.GetAddressOf())) ||
+        FAILED(mDevice->CreatePixelShader(dustPs->GetBufferPointer(), dustPs->GetBufferSize(), nullptr,
+                                          mModernDustPs.GetAddressOf()))) {
         return false;
     }
     ComPtr<ID3DBlob> leafVs = ModernCompile(kLeafShader, "VSLeaf", "vs_4_1", false);
@@ -1337,6 +1571,9 @@ bool GfxRenderingAPIDX11::ModernInit() {
         { "PSComposite", true, &mModernCompositePs[1] },
         { "PSReflect", false, &mModernReflectPs[0] },
         { "PSReflect", true, &mModernReflectPs[1] },
+        { "PSShafts", false, &mModernShaftsPs[0] },
+        { "PSShafts", true, &mModernShaftsPs[1] },
+        { "PSExposure", false, &mModernExposurePs },
     };
     for (auto& ps : pixelShaders) {
         ComPtr<ID3DBlob> blob = ModernCompile(kPostShader, ps.entry, "ps_4_1", ps.msaa);
@@ -1365,6 +1602,10 @@ bool GfxRenderingAPIDX11::ModernInit() {
     ThrowIfFailed(mDevice->CreateDepthStencilState(&ds, mModernShadowDss.GetAddressOf()));
     ds.DepthFunc = D3D11_COMPARISON_LESS;
     ThrowIfFailed(mDevice->CreateDepthStencilState(&ds, mModernDepthWriteDss.GetAddressOf()));
+    ds.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+    ds.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
+    ThrowIfFailed(mDevice->CreateDepthStencilState(&ds, mModernDepthTestDss.GetAddressOf()));
+    ds.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
     ds.DepthEnable = FALSE;
     ds.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
     ThrowIfFailed(mDevice->CreateDepthStencilState(&ds, mModernPostDss.GetAddressOf()));
@@ -1599,7 +1840,8 @@ void GfxRenderingAPIDX11::ModernOpaqueEnd(const ModernSceneParams& params, const
                                           const float* foliage, size_t numFoliage) {
     const bool grass = params.grass[0] > 0.0f && mModernGroundVertices > 0;
     const bool leaves = params.foliage[0] > 0.0f && numFoliage > 0 && foliage != nullptr;
-    if (!mModernReady || !view.valid || (!grass && !leaves)) {
+    const bool dust = params.atmosphere[1] > 0.0f;
+    if (!mModernReady || !view.valid || (!grass && !leaves && !dust)) {
         return;
     }
     FramebufferDX11& fb = mFrameBuffers[mCurrentFramebuffer];
@@ -1618,7 +1860,9 @@ void GfxRenderingAPIDX11::ModernOpaqueEnd(const ModernSceneParams& params, const
     ID3D11ShaderResourceView* nullSrvs[3] = {};
     mContext->VSSetShaderResources(0, 3, nullSrvs);
     // Grass and leaves take their colour from the opaque world drawn so far
-    ModernCopyScene(true);
+    if (grass || leaves) {
+        ModernCopyScene(true);
+    }
 
     if (grass) {
         ModernGrassCB cb = {};
@@ -1801,6 +2045,52 @@ void GfxRenderingAPIDX11::ModernOpaqueEnd(const ModernSceneParams& params, const
         mContext->PSSetShader(mModernLeafPs.Get(), nullptr, 0);
         mContext->DrawInstanced(4, (UINT)(tris * perTri), 0, 0);
         mContext->VSSetShaderResources(0, 3, nullSrvs);
+    }
+
+    if (dust) {
+        float fwd[3] = { params.at[0] - params.eye[0], params.at[1] - params.eye[1], params.at[2] - params.eye[2] };
+        float upv[3] = { params.up[0], params.up[1], params.up[2] };
+        Normalize3(fwd);
+        float right[3], camUp[3];
+        Cross3(fwd, upv, right);
+        Normalize3(right);
+        Cross3(right, fwd, camUp);
+        Normalize3(camUp);
+        ModernDustCB cb = {};
+        memcpy(cb.clipRow, clip, sizeof(clip));
+        memcpy(cb.eye, params.eye, sizeof(cb.eye));
+        cb.eye[3] = AnimationTime();
+        memcpy(cb.right, right, sizeof(right));
+        cb.right[3] = 0.95f;
+        memcpy(cb.up, camUp, sizeof(camUp));
+        cb.up[3] = 380.0f;
+        cb.params[0] = 0.85f * std::clamp(params.atmosphere[1], 0.0f, 2.0f);
+        cb.params[1] = 14.0f;
+        cb.params[2] = 220.0f;
+        float lightMax = 0.0f;
+        for (int i = 0; i < 3; i++) {
+            cb.light[i] = params.sunColor[i] * 0.8f + params.skyColor[i] * 0.4f;
+            lightMax = std::max(lightMax, cb.light[i]);
+        }
+        for (int i = 0; i < 3 && lightMax > 1.0f; i++) {
+            cb.light[i] /= lightMax;
+        }
+        cb.light[3] = 0.25f;
+        ModernUpdateBuffer(mModernDustCb.Get(), &cb, sizeof(cb));
+
+        mContext->OMSetRenderTargets(1, fb.render_target_view.GetAddressOf(), fb.depth_stencil_view.Get());
+        D3D11_VIEWPORT vp = { viewport[0], viewport[1], viewport[2], viewport[3], 0.0f, 1.0f };
+        mContext->RSSetViewports(1, &vp);
+        mContext->IASetInputLayout(nullptr);
+        mContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        mContext->RSSetState(mModernPostRs.Get());
+        mContext->OMSetDepthStencilState(mModernDepthTestDss.Get(), 0);
+        mContext->OMSetBlendState(mModernBlendAdd.Get(), nullptr, 0xFFFFFFFF);
+        mContext->VSSetShader(mModernDustVs.Get(), nullptr, 0);
+        mContext->VSSetConstantBuffers(0, 1, mModernDustCb.GetAddressOf());
+        mContext->PSSetConstantBuffers(0, 1, mModernDustCb.GetAddressOf());
+        mContext->PSSetShader(mModernDustPs.Get(), nullptr, 0);
+        mContext->DrawInstanced(4, 640, 0, 0);
     }
 
     ModernRestoreTarget();
@@ -2008,10 +2298,12 @@ void GfxRenderingAPIDX11::ModernEndWorld(const ModernSceneParams& params, const 
     const float vignette = std::clamp(params.extra[1], 0.0f, 2.0f);
     FramebufferDX11& fb = mFrameBuffers[mCurrentFramebuffer];
     TextureData& fbTex = mTextures[fb.texture_id];
+    const bool doPrerender = view.prerender[2] > view.prerender[0] + 0.01f && view.prerender[3] > view.prerender[1];
+    const bool doExposure = params.atmosphere[2] > 0.0f;
     if (!view.valid || fb.render_target_view == nullptr || fbTex.texture == nullptr ||
         (aoStrength <= 0.0f && bloomIntensity <= 0.0f && gradeAmount <= 0.0f && sharpen <= 0.0f &&
-         params.reflect[0] <= 0.0f && params.reflect[1] <= 0.0f &&
-         vignette <= 0.0f)) {
+         params.reflect[0] <= 0.0f && params.reflect[1] <= 0.0f && params.atmosphere[0] <= 0.0f && !doExposure &&
+         !doPrerender && vignette <= 0.0f)) {
         ModernResetStateCache();
         return;
     }
@@ -2062,7 +2354,7 @@ void GfxRenderingAPIDX11::ModernEndWorld(const ModernSceneParams& params, const 
     cb.ao[1] = std::max(params.extra[2], 1.0f);
     cb.ao[2] = std::max(params.extra[3], 100.0f) * 0.5f;
     cb.ao[3] = std::max(params.extra[3], 100.0f);
-    cb.bloom[0] = 0.75f;
+    cb.bloom[0] = params.sunDir[3] < 0.5f ? 0.62f : 0.75f;
     cb.bloom[1] = 0.25f;
     cb.bloom[2] = bloomIntensity;
     cb.grade[0] = gradeAmount;
@@ -2077,6 +2369,67 @@ void GfxRenderingAPIDX11::ModernEndWorld(const ModernSceneParams& params, const 
     cb.ssr[1] = doReflect ? std::clamp(params.reflect[1], 0.0f, 1.0f) : 0.0f;
     cb.ssr[2] = (float)aoWidth;
     cb.ssr[3] = (float)aoHeight;
+
+    // Light shafts: outdoors towards the sun or moon when it faces the camera; indoors from the bright openings
+    bool doShafts = false;
+    const bool indoors = params.sunDir[3] < 0.5f;
+    if (params.atmosphere[0] > 0.0f && hasDepth && indoors) {
+        cb.shafts[0] = std::clamp(params.atmosphere[0], 0.0f, 1.0f);
+        cb.shafts[1] = -10.0f; // centre of the bright openings, found on the GPU by the exposure pass
+        cb.shafts[2] = 0.0f;
+        cb.shafts[3] = 1.0f;
+        for (int i = 0; i < 3; i++) {
+            cb.shaftColor[i] = std::min(params.sunColor[i] * 0.6f + params.skyColor[i] * 0.5f + 0.15f, 1.0f);
+        }
+        cb.shaftColor[3] = params.atmosphere[3] > 0.0f ? params.atmosphere[3] : 0.65f;
+        doShafts = true;
+    } else if (params.atmosphere[0] > 0.0f && hasDepth) {
+        float fwd[3] = { params.at[0] - params.eye[0], params.at[1] - params.eye[1], params.at[2] - params.eye[2] };
+        Normalize3(fwd);
+        const float* dir = params.sunDir;
+        const float facing = fwd[0] * dir[0] + fwd[1] * dir[1] + fwd[2] * dir[2];
+        const float farDist = 20000.0f;
+        const float lp[4] = { params.eye[0] + dir[0] * farDist, params.eye[1] + dir[1] * farDist,
+                              params.eye[2] + dir[2] * farDist, 1.0f };
+        float lc[4];
+        for (int r = 0; r < 4; r++) {
+            lc[r] = clip[r * 4 + 0] * lp[0] + clip[r * 4 + 1] * lp[1] + clip[r * 4 + 2] * lp[2] + clip[r * 4 + 3];
+        }
+        const float visibility = Smoothstep(0.05f, 0.6f, facing);
+        if (lc[3] > 1e-3f && visibility > 0.0f) {
+            const float nx = lc[0] / lc[3];
+            const float ny = lc[1] / lc[3];
+            const float px = cb.viewport[0] + (nx * 0.5f + 0.5f) * cb.viewport[2];
+            const float py = cb.viewport[1] + (0.5f - ny * 0.5f) * cb.viewport[3];
+            cb.shafts[0] = std::clamp(params.atmosphere[0], 0.0f, 1.0f);
+            cb.shafts[1] = std::clamp(px / width, -1.0f, 2.0f);
+            cb.shafts[2] = std::clamp(py / height, -1.0f, 2.0f);
+            cb.shafts[3] = visibility;
+            float colorMax = 0.0f;
+            for (int i = 0; i < 3; i++) {
+                cb.shaftColor[i] = params.sunColor[i] * 0.85f + params.skyColor[i] * 0.25f;
+                colorMax = std::max(colorMax, cb.shaftColor[i]);
+            }
+            for (int i = 0; i < 3 && colorMax > 1.0f; i++) {
+                cb.shaftColor[i] /= colorMax;
+            }
+            cb.shaftColor[3] = params.atmosphere[3] > 0.0f ? params.atmosphere[3] : 2.0f;
+            doShafts = true;
+        }
+    }
+    // Eye adaptation: eased over about half a second (time of the animation clock)
+    if (doExposure) {
+        const float now = AnimationTime();
+        const float dt = mModernExposureTime < 0.0f ? 1.0f : std::clamp(now - mModernExposureTime, 0.0f, 0.25f);
+        mModernExposureTime = now;
+        cb.exposure[0] = 0.3f;
+        cb.exposure[1] = 0.92f;
+        cb.exposure[2] = 1.65f;
+        cb.exposure[3] = 1.0f - std::exp(-dt * 1.8f);
+    }
+    if (doPrerender) {
+        memcpy(cb.prerender, view.prerender, sizeof(cb.prerender));
+    }
     ModernUpdateBuffer(mModernPostCb.Get(), &cb, sizeof(cb));
 
     // Shared state of the full-screen passes; the depth buffer is unbound so it can be read
@@ -2156,6 +2509,50 @@ void GfxRenderingAPIDX11::ModernEndWorld(const ModernSceneParams& params, const 
         }
     }
 
+    // Blurred copies of the frame (half to 1/32 size): picture beside pre-rendered backgrounds, eye adaptation
+    if (doPrerender || doExposure || (doShafts && indoors)) {
+        uint32_t srcW = width, srcH = height;
+        ID3D11ShaderResourceView* srcSrv = mModernScene.srv.Get();
+        for (int i = 0; i < 5; i++) {
+            const uint32_t w = std::max(srcW >> 1, 1u);
+            const uint32_t h = std::max(srcH >> 1, 1u);
+            ModernEnsureTarget(mModernBlur[i], w, h, DXGI_FORMAT_R16G16B16A16_FLOAT);
+            setTarget(mModernBlur[i]);
+            pass(1.0f / srcW, 1.0f / srcH, 0.0f, 0.0f, 1.0f);
+            bind(nullptr, nullptr, nullptr, srcSrv);
+            ModernFullscreenPass(mModernDownPs.Get(), nullptr, mModernBlendOpaque.Get());
+            unbind();
+            srcSrv = mModernBlur[i].srv.Get();
+            srcW = w;
+            srcH = h;
+        }
+    }
+    if (doExposure || (doShafts && indoors)) {
+        for (int i = 0; i < 2; i++) {
+            const bool fresh = mModernExposure[i].texture == nullptr;
+            ModernEnsureTarget(mModernExposure[i], 2, 1, DXGI_FORMAT_R16G16B16A16_FLOAT);
+            if (fresh) {
+                const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+                mContext->ClearRenderTargetView(mModernExposure[i].rtv.Get(), zero);
+            }
+        }
+        const int next = mModernExposureIndex ^ 1;
+        setTarget(mModernExposure[next]);
+        bind(nullptr, nullptr, mModernExposure[mModernExposureIndex].srv.Get(), mModernBlur[4].srv.Get());
+        ModernFullscreenPass(mModernExposurePs.Get(), nullptr, mModernBlendOpaque.Get());
+        unbind();
+        mModernExposureIndex = next;
+    }
+    if (doShafts) {
+        ModernEnsureTarget(mModernShafts, std::max(width / 4, 1u), std::max(height / 4, 1u),
+                           DXGI_FORMAT_R16_FLOAT);
+        setTarget(mModernShafts);
+        bind(mModernScene.srv.Get(), depthSrv, indoors ? mModernExposure[mModernExposureIndex].srv.Get() : nullptr,
+             nullptr);
+        ModernFullscreenPass(mModernShaftsPs[msaa ? 1 : 0].Get(), nullptr, mModernBlendOpaque.Get());
+        unbind();
+    }
+
     if (doReflect) {
         ModernEnsureTarget(mModernReflect, aoWidth, aoHeight, DXGI_FORMAT_R16G16B16A16_FLOAT);
         setTarget(mModernReflect);
@@ -2170,12 +2567,17 @@ void GfxRenderingAPIDX11::ModernEndWorld(const ModernSceneParams& params, const 
     mContext->RSSetViewports(1, &vp);
     bind(mModernScene.srv.Get(), depthSrv, doAo ? mModernAo[0].srv.Get() : nullptr,
          bloomIntensity > 0.0f ? mModernBloom[0].srv.Get() : nullptr);
-    ID3D11ShaderResourceView* reflSrv = doReflect ? mModernReflect.srv.Get() : nullptr;
-    mContext->PSSetShaderResources(4, 1, &reflSrv);
+    ID3D11ShaderResourceView* extraSrvs[4] = {
+        doReflect ? mModernReflect.srv.Get() : nullptr,
+        doPrerender ? mModernBlur[3].srv.Get() : nullptr,
+        doExposure ? mModernExposure[mModernExposureIndex].srv.Get() : nullptr,
+        doShafts ? mModernShafts.srv.Get() : nullptr,
+    };
+    mContext->PSSetShaderResources(4, 4, extraSrvs);
     ModernFullscreenPass(mModernCompositePs[msaa ? 1 : 0].Get(), nullptr, mModernBlendOpaque.Get());
     unbind();
-    reflSrv = nullptr;
-    mContext->PSSetShaderResources(4, 1, &reflSrv);
+    ID3D11ShaderResourceView* noSrvs[4] = {};
+    mContext->PSSetShaderResources(4, 4, noSrvs);
 
     ModernRestoreTarget();
     ModernResetStateCache();

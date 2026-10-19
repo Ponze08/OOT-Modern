@@ -23,7 +23,7 @@ struct PerDrawCB {
         uint32_t width;
         uint32_t height;
         uint32_t linear_filtering;
-        uint32_t padding;
+        uint32_t flags; // 1 = cut-out art with crisp alpha edges (UI sharp shaders)
     } mTextures[SHADER_MAX_TEXTURES];
 };
 
@@ -44,6 +44,7 @@ struct TextureData {
     uint32_t height;
     bool linear_filtering;
     uint8_t modern_class = 0; // modern renderer material class (ModernTextureClass)
+    bool crisp_alpha = false; // mostly fully transparent / fully opaque texels (logos, icons, cut-out art)
 };
 
 struct FramebufferDX11 {
@@ -287,6 +288,18 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     size_t mModernLeafTrisCapacity = 0;
     Microsoft::WRL::ComPtr<ID3D11VertexShader> mModernLeafVs[2];
     Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernLeafPs;
+    // Atmosphere: light shafts, eye adaptation, fill beside pre-rendered backgrounds, floating dust
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernShaftsPs[2];
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernExposurePs;
+    ModernTarget mModernBlur[5];
+    ModernTarget mModernShafts;
+    ModernTarget mModernExposure[2];
+    int mModernExposureIndex = 0;
+    float mModernExposureTime = -1.0f;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> mModernDustCb;
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> mModernDustVs;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernDustPs;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> mModernDepthTestDss;
 };
 
 std::string gfx_direct3d_common_build_shader(size_t& numFloats, const CCFeatures& cc_features,

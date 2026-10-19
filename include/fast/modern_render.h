@@ -40,6 +40,8 @@ typedef struct ModernSceneParams {
     float pointInfo[4];   // x: number of point lights
     float foliage[4];     // x: leaves on tree crowns (0 off), y: wind sway (world units), z, w: unused
     float reflect[4];     // x: shine of polished floors (0..1), y: wetness of the ground in rain (0..1)
+    float atmosphere[4];  // x: light shafts (0 off), y: floating dust (0 off), z: eye adaptation (0 off),
+                          // w: brightness above which pixels give light shafts besides the sky (windows indoors)
     float debug[4];       // x: 1 tints surfaces recognised as foliage (QA only)
 } ModernSceneParams;
 
@@ -65,6 +67,7 @@ struct ModernViewInfo {
     float viewProj[4][4]; // RSP projection (camera included): clip = world * viewProj (row vectors)
     float aspectScale;    // clip x multiplier applied for widescreen
     int viewport[4];      // x, y (bottom-left origin), width, height in render target pixels
+    float prerender[4];   // pre-rendered background drawn in this pass (target uv x0, y0, x1, y1), empty if x1 <= x0
     bool valid;
 };
 
