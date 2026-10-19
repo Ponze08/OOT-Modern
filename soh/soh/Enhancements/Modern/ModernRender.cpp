@@ -22,6 +22,7 @@ extern "C" {
 #include "macros.h"
 #include "variables.h"
 extern PlayState* gPlayState;
+extern Mtx* sSkyboxDrawMatrix; // z_vr_box_draw.c
 void* Graph_Alloc(GraphicsContext* gfxCtx, size_t size);
 u16 SurfaceType_GetSfx(CollisionContext* colCtx, CollisionPoly* poly, s32 bgId);
 }
@@ -128,7 +129,10 @@ float FloorShine(s16 scene, bool outdoors) {
 void FillParams(PlayState* play, ModernSceneParams* p) {
     const EnvironmentContext& env = play->envCtx;
     const LightContext& lights = play->lightCtx;
-    const bool outdoors = !env.indoors && env.unk_BF == 0xFF;
+    // Outdoors: no fixed room light, or under the normal sky (cutscenes such as the title fix the light setting of
+    // an outdoor scene and must not get the room treatment: stronger occlusion, dust, light from openings)
+    const bool outdoors = (!env.indoors && env.unk_BF == 0xFF) ||
+                          (play->skyboxId == SKYBOX_NORMAL_SKY && !env.skyboxDisabled);
 
     // Key light: of the two environment lights (sun and moon outdoors) the one higher in the sky
     const LightDirectional& l1 = env.dirLight1.params.dir;
@@ -219,7 +223,8 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
     static constexpr float kBloom[3] = { 0.0f, 0.18f, 0.3f };
     static constexpr float kGrade[3] = { 0.0f, 0.6f, 1.0f };
     static constexpr float kSharpen[3] = { 0.0f, 0.35f, 0.5f };
-    static constexpr float kVignette[3] = { 0.0f, 0.6f, 0.9f };
+    // Subtle vignette: a strong one made dark scenes murky
+    static constexpr float kVignette[3] = { 0.0f, 0.4f, 0.6f };
     // Ambient occlusion: a little stronger and wider indoors, where corners and furniture give rooms their depth
     p->post[0] = CVarGetInteger(CVAR_MODERN_RENDER_AO, 1) != 0 ? (outdoors ? 0.85f : 1.0f) : 0.0f;
     p->post[1] = kBloom[fx];
@@ -271,7 +276,9 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
         p->atmosphere[3] = outdoors ? 2.0f : 0.62f; // indoors also relative to the room (renderer)
     }
 
-    sProceduralSky = CVarGetInteger(CVAR_MODERN_RENDER_SKY, 1) != 0 && outdoors &&
+    // Only where the sky follows the time of day: scenes with a fixed light setting (title, cutscenes) keep their
+    // original painted sky
+    sProceduralSky = CVarGetInteger(CVAR_MODERN_RENDER_SKY, 1) != 0 && outdoors && env.unk_BF == 0xFF &&
                      play->skyboxId == SKYBOX_NORMAL_SKY && !env.skyboxDisabled;
     p->sky[0] = sProceduralSky ? 1.0f : 0.0f;
     p->sky[1] = play->view.fovy;
@@ -433,6 +440,10 @@ void RegisterModernRender() {
         PlayState* play = va_arg(args, PlayState*);
         if (sProceduralSky && play->skyboxId == SKYBOX_NORMAL_SKY) {
             *should = false;
+            // Play_Draw still rotates the skybox matrix when a camera refreshes the view (ocarina, items shown,
+            // some conversations, crawlspaces): SkyboxDraw_Draw allocates it every frame and is skipped here, so it
+            // must point to this frame's memory or the game writes through a null/stale pointer and crashes
+            sSkyboxDrawMatrix = static_cast<Mtx*>(Graph_Alloc(play->state.gfxCtx, sizeof(Mtx)));
         }
     });
     COND_VB_SHOULD(VB_DRAW_SUN_AND_MOON, sOn, {

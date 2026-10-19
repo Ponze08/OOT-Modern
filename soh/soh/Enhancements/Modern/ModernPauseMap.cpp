@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include <fast/Fast3dGui.h>
+#include <fast/modern_upscale.h>
 #include <fast/resource/type/Texture.h>
 #include <libultraship/bridge/consolevariablebridge.h>
 #include <ship/Context.h>
@@ -104,17 +105,26 @@ bool Decode(const Fast::Texture& tex, const Rgba* palette, std::vector<Rgba>* ou
     return true;
 }
 
-// Uploads pixels as a GUI texture, enlarged by an integer factor (nearest) so ImGui's bilinear filter keeps the
-// pixel-art edges sharp.
+// Uploads pixels as a GUI texture: rebuilt at 4x by the Modern renderer's picture reconstruction (smooth edges,
+// no blocks), or enlarged by an integer factor (nearest) when that is not available.
 bool Upload(const std::string& name, const std::vector<Rgba>& pixels, int w, int h, int scale) {
     auto gui = Gui();
     if (gui == nullptr || w <= 0 || h <= 0) {
         return false;
     }
+    auto rebuilt = std::make_shared<std::vector<char>>(static_cast<size_t>(w) * 4 * h * 4 * 4);
+    if (gfx_modern_upscale_picture(reinterpret_cast<const uint8_t*>(pixels.data()), static_cast<uint32_t>(w),
+                                   static_cast<uint32_t>(h), reinterpret_cast<uint8_t*>(rebuilt->data()))) {
+        scale = 1;
+        w *= 4;
+        h *= 4;
+    } else {
+        rebuilt = nullptr;
+    }
     const int sw = w * scale;
     const int sh = h * scale;
-    auto buffer = std::make_shared<std::vector<char>>(static_cast<size_t>(sw) * sh * 4);
-    for (int y = 0; y < sh; y++) {
+    auto buffer = rebuilt != nullptr ? rebuilt : std::make_shared<std::vector<char>>(static_cast<size_t>(sw) * sh * 4);
+    for (int y = 0; rebuilt == nullptr && y < sh; y++) {
         for (int x = 0; x < sw; x++) {
             const Rgba& px = pixels[(y / scale) * w + (x / scale)];
             char* dst = buffer->data() + (static_cast<size_t>(y) * sw + x) * 4;

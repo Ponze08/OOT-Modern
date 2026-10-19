@@ -114,7 +114,7 @@ void DrawTitlePrompt(ImDrawList* dl, const Rect& image, double now, bool reduced
     const float u = Layout::ComputeUnit(image, GetUiScale());
     float alpha = sPressStartAlpha;
     if (!reducedMotion) {
-        alpha *= 0.65f + 0.35f * std::sin(static_cast<float>(now) * 3.0f);
+        alpha *= 0.82f + 0.18f * std::sin(static_cast<float>(now) * 3.0f);
     }
 
     const bool n64 = Glyphs::IsN64Style();
@@ -132,8 +132,8 @@ void DrawTitlePrompt(ImDrawList* dl, const Rect& image, double now, bool reduced
     const ImVec2 min(image.x + (image.w - width) * 0.5f, centerY - height * 0.5f);
     const ImVec2 max(min.x + width, min.y + height);
 
-    dl->AddRectFilled(min, max, Theme::Color(Theme::kPanel, alpha * 0.6f), height * 0.5f);
-    dl->AddRect(min, max, Theme::Color(Theme::kAccent, alpha * 0.6f), height * 0.5f, 0, std::max(1.0f, 1.5f * u));
+    dl->AddRectFilled(min, max, Theme::Color(Theme::kPanel, alpha * 0.8f), height * 0.5f);
+    dl->AddRect(min, max, Theme::Color(Theme::kAccent, alpha * 0.8f), height * 0.5f, 0, std::max(1.0f, 1.5f * u));
 
     const ImVec2 glyphCenter(min.x + pad + glyph * 0.5f, min.y + height * 0.5f);
     if (n64) {

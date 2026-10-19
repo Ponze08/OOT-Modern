@@ -75,7 +75,7 @@ void SohMenu::AddMenuModern() {
         })
         .Options(ComboboxOptions()
                      .ComboMap({ { 0, "Classic" }, { 1, "Modern" } })
-                     .DefaultIndex(static_cast<uint32_t>(Modern::UiMode::Classic))
+                     .DefaultIndex(static_cast<uint32_t>(Modern::UiMode::Modern))
                      .LabelPosition(LabelPositions::Far)
                      .ComponentAlignment(ComponentAlignments::Right));
     AddWidget(path, "Interface Scale", WIDGET_CVAR_SLIDER_FLOAT)
