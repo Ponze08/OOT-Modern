@@ -280,7 +280,7 @@ float3 ModernWater(float3 base, inout float alpha, float3 P, float3 V) {
     float glint = (pow(rl, 500.0) * 8.0 + pow(rl, 64.0) * 0.35) * shadow;
     float3 deep = base * float3(0.6, 0.8, 0.9);
     float3 c = lerp(deep, sky, saturate(F * 0.9 + 0.08)) + m_sunColor.rgb * glint;
-    alpha = saturate(lerp(alpha, 1.0, saturate(F * 0.8 + 0.15)));
+    alpha = saturate(alpha + (1.0 - alpha) * saturate(F * 0.8 + 0.15) * smoothstep(0.03, 0.25, alpha));
     return c;
 }
 
@@ -309,6 +309,14 @@ float3 ModernLight(float3 base, float3 P, float3 N, float3 Nv, float3 faceN, flo
     float3 ratio = lightNow / max(reference, 0.04);
     // Characters keep the game's own shading: shadows darken them, nothing over-brightens them
     ratio = actor ? clamp(ratio, 0.5, 1.15) : ratio;
+    if (!actor) {
+        // Scenery already carries its own shading: facing away from the key light darkens it only as far as that
+        // light is strong (full sun: down to 45%; dawn, dusk, moonlight, rooms: hardly), shadows still darken fully
+        float3 lightOpen = sky + sun * saturate(ndl);
+        float sunLuma = dot(sun, float3(0.2126, 0.7152, 0.0722));
+        float openFloor = lerp(0.82, 0.45, saturate((sunLuma - 0.3) / 0.5));
+        ratio = max(lightOpen / max(reference, 0.04), openFloor) * (lightNow / max(lightOpen, 0.04));
+    }
     // Very light surfaces (pale sand, snow, marble) keep their texture instead of burning to white
     float baseLuma = dot(base, float3(0.299, 0.587, 0.114));
     ratio = min(ratio, 1.0 + 0.45 * saturate(1.0 - baseLuma) + 0.05);
@@ -653,6 +661,7 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
         bool mGreen = texel.g > texel.r * 1.05 && texel.g >= texel.b * 0.9;
         mFoliage = (!mActor && (mMaterial > 0.5 && mMaterial < 1.5 || mMaterial > 2.5 && mGreen)) ? 1.0 : 0.0;
         mN = normalize(lerp(mN, normalize(mN + float3(0.0, 0.8, 0.0)), mFoliage * 0.5));
+        float mBaseLuma = dot(texel.rgb, float3(0.299, 0.587, 0.114));
         texel.rgb = ModernLight(texel.rgb * mDetailShade, mP, mN, mNv, mFaceN, mV, mLit, mActor, mFoliage);
         if (m_debug.x > 5.5) {
             // QA: everything drawn through the modern path, magenta for characters and objects, green for scenery
@@ -667,7 +676,8 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
                         : texel.rgb;
         }
         @if(o_alpha && !o_texture_edge)
-            if (ModernWaterMask(mP, mFaceN) > 0.5) {
+            // Dark decals on the water (round shadows) are not water
+            if (mBaseLuma > 0.02 && ModernWaterMask(mP, mFaceN) > 0.5) {
                 float mAlpha = texel.a;
                 texel.rgb = ModernWater(texel.rgb, mAlpha, mP, mV);
                 texel.a = mAlpha;

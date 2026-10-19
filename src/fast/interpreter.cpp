@@ -33,6 +33,7 @@
 
 #include "fast/interpreter.h"
 #include "fast/lus_gbi.h"
+#include "fast/modern_upscale.h"
 #include "fast/backends/gfx_window_manager_api.h"
 #include "fast/backends/gfx_rendering_api.h"
 
@@ -469,6 +470,22 @@ void UiUpscale(const uint8_t* rgba, int w, int h, int mode, std::vector<uint8_t>
         }
     }
 }
+
+} // namespace
+} // namespace Fast
+
+extern "C" bool gfx_modern_upscale_picture(const uint8_t* rgba, uint32_t width, uint32_t height, uint8_t* out) {
+    if (rgba == nullptr || out == nullptr || width < 4 || height < 4 || width > 512 || height > 512) {
+        return false;
+    }
+    std::vector<uint8_t> big;
+    Fast::UiUpscale(rgba, (int)width, (int)height, Fast::UPSCALE_TITLE, big);
+    std::copy(big.begin(), big.end(), out);
+    return true;
+}
+
+namespace Fast {
+namespace {
 
 void UploadTextureUi(GfxRenderingAPI* rapi, bool modernQuality, const uint8_t* rgba, uint32_t width,
                      uint32_t height) {

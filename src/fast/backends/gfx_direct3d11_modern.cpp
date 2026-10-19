@@ -274,8 +274,9 @@ float4 PSUp(VSOut i) : SV_Target {
 R"(
 float3 Grade(float3 c, float2 uv) {
     float amount = grade.x;
+    // Contrast on mid-tones and highlights; the darks keep their detail instead of sinking into black
     float3 s = c * c * (3.0 - 2.0 * c);
-    c = lerp(c, s, grade.z * amount);
+    c = lerp(c, max(s, c * 0.85), grade.z * amount * smoothstep(0.06, 0.4, c));
     float l = dot(c, float3(0.2126, 0.7152, 0.0722));
     float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
     c = lerp(float3(l, l, l), c, 1.0 + grade.y * amount * (1.0 - sat));
@@ -1084,7 +1085,7 @@ GrassOut VSGrass(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
 
 float4 PSGrass(GrassOut i) : SV_Target {
     float shadow = lerp(1.0, ModernShadow(i.world), m_sunColor.a);
-    float3 c = i.color * lerp(0.7, 1.12, i.t);
+    float3 c = i.color * lerp(0.86, 1.1, i.t);
     // Lighter, slightly warmer tips, sky light from above and sun through the blades when backlit
     c = lerp(c, c * float3(1.12, 1.1, 0.88), i.t * 0.6);
     c += m_skyColor.rgb * 0.06 * i.t;
