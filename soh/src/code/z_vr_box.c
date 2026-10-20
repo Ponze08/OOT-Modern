@@ -6,6 +6,7 @@
 #include <assert.h>
 
 #include "z64environment.h"
+#include <libultraship/bridge/consolevariablebridge.h>
 #include "assets/textures/backgrounds/vr_ALVR_static.h"
 #include "assets/textures/backgrounds/vr_ALVR_pal_static.h"
 #include "assets/textures/backgrounds/vr_DGVR_static.h"
@@ -229,6 +230,7 @@ s32 func_800ADBB0(SkyboxContext* skyboxCtx, Vtx* roomVtx, s32 arg2, s32 arg3, s3
             break;
     }
 
+    const u32 tileWrap = CVarGetInteger(CVAR_SETTING("Modern.Render.Textures"), 0) != 0 ? G_TX_CLAMP : G_TX_WRAP;
     for (phi_a2_4 = 0, sp424 = 0; sp424 < 2; sp424++) {
         skyboxCtx->unk_138 = skyboxCtx->dListBuf[arg9 + sp424];
 
@@ -251,9 +253,11 @@ s32 func_800ADBB0(SkyboxContext* skyboxCtx, Vtx* roomVtx, s32 arg2, s32 arg3, s3
 
         for (phi_t2_4 = 0, phi_ra = 0; phi_ra < 4; phi_ra++, phi_a2_4 += 0x1F) {
             for (phi_a0_4 = 0, phi_t1 = 0; phi_t1 < 4; phi_t1++, phi_a0_4 += 0x3F, phi_t2_4 += 4) {
+                // OOT Modern: with Modern texture quality the tiles are clamped, so filtering at a tile edge does not
+                // fetch the opposite edge of the tile (a thin seam on the rebuilt, sharper panorama)
                 gDPLoadTextureTile(skyboxCtx->unk_138++, skyboxCtx->textures[0][arg8], G_IM_FMT_CI, G_IM_SIZ_8b, 256, 0,
-                                   phi_a0_4, phi_a2_4, phi_a0_4 + 0x3F, phi_a2_4 + 0x1F, 0, G_TX_NOMIRROR | G_TX_WRAP,
-                                   G_TX_NOMASK, G_TX_NOLOD, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOLOD);
+                                   phi_a0_4, phi_a2_4, phi_a0_4 + 0x3F, phi_a2_4 + 0x1F, 0, G_TX_NOMIRROR | tileWrap,
+                                   G_TX_NOMASK, G_TX_NOLOD, G_TX_NOMIRROR | tileWrap, G_TX_NOMASK, G_TX_NOLOD);
 
                 gSP1Quadrangle(skyboxCtx->unk_138++, D_8012AD40[phi_t2_4 + 1], D_8012AD40[phi_t2_4 + 2],
                                D_8012AD40[phi_t2_4 + 3], D_8012AD40[phi_t2_4 + 0], 3);

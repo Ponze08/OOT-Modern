@@ -278,6 +278,13 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
 
     // Only where the sky follows the time of day: scenes with a fixed light setting (title, cutscenes) keep their
     // original painted sky
+    // Cutscenes: cinematic depth of field (stronger with Vivid effects) and a slightly deeper vignette
+    if (play->csCtx.state != CS_STATE_IDLE && fx > 0) {
+        p->cinema[0] = fx >= 2 ? 0.85f : 0.6f;
+        p->cinema[1] = 0.0f; // autofocus on the centre of the shot
+        p->extra[1] *= 1.25f;
+    }
+
     sProceduralSky = CVarGetInteger(CVAR_MODERN_RENDER_SKY, 1) != 0 && outdoors && env.unk_BF == 0xFF &&
                      play->skyboxId == SKYBOX_NORMAL_SKY && !env.skyboxDisabled;
     p->sky[0] = sProceduralSky ? 1.0f : 0.0f;
@@ -371,17 +378,22 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
     // Same conditions the renderer uses to draw the shadow map
     sRealShadows = shadows > 0 && p->sunDir[1] > 0.08f && p->sunColor[3] > 0.0f;
 
-    // The lighting each room gets, once per room (QA)
+    // The lighting each room gets, once per room and camera setting (QA)
     static s16 sLoggedScene = -1;
     static s8 sLoggedRoom = -1;
-    if (play->sceneNum != sLoggedScene || play->roomCtx.curRoom.num != sLoggedRoom) {
+    static s16 sLoggedCamera = -1;
+    const s16 cameraSetting = camera != nullptr ? camera->setting : -1;
+    if (play->sceneNum != sLoggedScene || play->roomCtx.curRoom.num != sLoggedRoom || cameraSetting != sLoggedCamera) {
         sLoggedScene = play->sceneNum;
         sLoggedRoom = play->roomCtx.curRoom.num;
+        sLoggedCamera = cameraSetting;
+        const MeshHeader* shape = play->roomCtx.curRoom.meshHeader;
         SPDLOG_INFO("OOT Modern renderer: scene {} room {} {}, key light ({:.2f} {:.2f} {:.2f}) colour ({:.2f} {:.2f} "
-                    "{:.2f}), ambient ({:.2f} {:.2f} {:.2f}), real shadows {}",
+                    "{:.2f}), ambient ({:.2f} {:.2f} {:.2f}), real shadows {}, camera setting {:#x}, room shape {}",
                     play->sceneNum, play->roomCtx.curRoom.num, outdoors ? "outdoors" : "indoors", p->sunDir[0],
                     p->sunDir[1], p->sunDir[2], p->sunColor[0], p->sunColor[1], p->sunColor[2], p->skyColor[0],
-                    p->skyColor[1], p->skyColor[2], sRealShadows ? 1 : 0);
+                    p->skyColor[1], p->skyColor[2], sRealShadows ? 1 : 0, cameraSetting,
+                    shape != nullptr ? shape->base.type : -1);
     }
 }
 

@@ -1,6 +1,7 @@
 #include "global.h"
 
 #include "soh/frame_interpolation.h"
+#include "soh/Enhancements/Modern/ModernGbi.h"
 
 Mtx* sSkyboxDrawMatrix;
 
@@ -51,6 +52,8 @@ void SkyboxDraw_Draw(SkyboxContext* skyboxCtx, GraphicsContext* gfxCtx, s16 skyb
     gDPSetTextureConvert(POLY_OPA_DISP++, G_TC_FILT);
 
     if (skyboxCtx->unk_140) {
+        // OOT Modern: the pre-rendered panorama of the room is rebuilt at a higher resolution (Modern texture quality)
+        gSPModernUiUpscale(POLY_OPA_DISP++, 2);
         gSPDisplayList(POLY_OPA_DISP++, skyboxCtx->dListBuf[0]);
         gSPDisplayList(POLY_OPA_DISP++, skyboxCtx->dListBuf[1]);
 
@@ -80,6 +83,7 @@ void SkyboxDraw_Draw(SkyboxContext* skyboxCtx, GraphicsContext* gfxCtx, s16 skyb
                 }
             }
         }
+        gSPModernUiUpscale(POLY_OPA_DISP++, 0);
     } else {
         gSPDisplayList(POLY_OPA_DISP++, skyboxCtx->dListBuf[0]);
         gSPDisplayList(POLY_OPA_DISP++, skyboxCtx->dListBuf[2]);

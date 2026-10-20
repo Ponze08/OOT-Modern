@@ -4,8 +4,9 @@
 // gfx_modern_handler_custom in src/fast/interpreter.cpp; the world pass commands live in libultra/gbi.h). Other
 // renderers ignore them. Include after the game's gbi (z64.h / global.h).
 
-// Between an "on" and an "off", with Modern texture quality on: title pictures and lettering are rebuilt at a higher
-// resolution before upload
+// Between an "on" and an "off", with Modern texture quality on, 2D pictures are rebuilt at a higher resolution before
+// upload: on = 1 title pictures and lettering (every edge followed), 2 pictures of pre-rendered rooms (JPEG cleaned,
+// only strong edges followed; tiles of a larger picture are cut from the whole picture rebuilt once)
 #define gSPModernUiUpscale(pkt, on)                                 \
     {                                                               \
         Gfx* _g = (Gfx*)(pkt);                                      \
