@@ -74,6 +74,7 @@ struct ModernPostCB {
     float exposure[4];   // key (0 off), lowest, highest, adaptation step
     float prerender[4];  // pre-rendered background rectangle (uv)
     float shaftColor[4]; // rgb, w: brightness above which pixels give shafts besides the sky
+    float dof[4];        // strength (0 off), focus distance (0: autofocus on the centre of the shot)
 };
 
 struct ModernPassCB {
@@ -110,6 +111,7 @@ cbuffer PostCB : register(b0) {
     float4 exposure;   // key (0 off), lowest, highest, adaptation step
     float4 prerender;  // pre-rendered background rectangle (uv x0, y0, x1, y1); empty when x1 <= x0
     float4 shaftColor; // rgb, w: brightness above which pixels give shafts besides the sky
+    float4 dof;        // strength (0 off), focus distance (0: autofocus on the centre of the shot)
 };
 
 cbuffer PassCB : register(b1) {
@@ -129,6 +131,8 @@ Texture2D g_refl : register(t4);
 Texture2D g_blur : register(t5);
 Texture2D g_exposure : register(t6);
 Texture2D g_shafts : register(t7);
+Texture2D g_dofNear : register(t8); // quarter size copy of the frame
+Texture2D g_dofFar : register(t9);  // eighth size
 SamplerState g_linear : register(s0);
 SamplerState g_point : register(s1);
 
@@ -485,6 +489,24 @@ float4 PSExposure(VSOut i) : SV_Target {
     return float4(lerp(prev, wanted, exposure.w > 0.0 ? exposure.w : 1.0), avg, c2);
 }
 
+// Distance the depth of field focuses on: given, or what lies at the centre of the shot (harmonic mean of a few
+// samples, so a character in front of a far background wins)
+float FocusDistance() {
+    if (dof.y > 0.0) {
+        return dof.y;
+    }
+    float inv = 0.0;
+    [unroll] for (int y = -1; y <= 1; y++) {
+        [unroll] for (int x = -1; x <= 1; x++) {
+            float2 px = viewport.xy + viewport.zw * (0.5 + float2(x * 0.1, y * 0.12));
+            float d = LoadDepth(int2(px));
+            float dist = d >= 0.99999 ? 1e5 : length(WorldPos(px + 0.5, d) - eye.xyz);
+            inv += 1.0 / max(dist, 10.0);
+        }
+    }
+    return 9.0 / inv;
+}
+
 float4 PSComposite(VSOut i) : SV_Target {
     int2 p = int2(i.pos.xy);
     float3 c = SceneAt(p);
@@ -521,6 +543,23 @@ float4 PSComposite(VSOut i) : SV_Target {
     if (!bar && (ssr.x > 0.0 || ssr.y > 0.0)) {
         float4 r = g_refl.SampleLevel(g_linear, i.uv, 0);
         c = lerp(c, r.rgb, r.a);
+    }
+    if (!bar && dof.x > 0.0) {
+        // Cinematic depth of field: the subject stays sharp, the background melts away and what passes very close to
+        // the lens softens. Close shots get the full effect; wide shots of a landscape keep it in view, only the far
+        // distance softens a little.
+        float focus = FocusDistance();
+        float strength = dof.x * lerp(1.0, 0.3, smoothstep(250.0, 1500.0, focus));
+        float dist = d >= 0.99999 ? 1e6 : length(WorldPos(p + 0.5, d) - eye.xyz);
+        float behind = saturate((dist - focus * 1.3) / max(focus * 2.0, 400.0));
+        float before = saturate((focus * 0.4 - dist) / max(focus * 0.3, 1.0));
+        float coc = saturate(max(behind, before * 0.5)) * strength;
+        if (coc > 0.01) {
+            float3 nearBlur = g_dofNear.SampleLevel(g_linear, i.uv, 0).rgb;
+            float3 farBlur = g_dofFar.SampleLevel(g_linear, i.uv, 0).rgb;
+            float3 blurred = lerp(nearBlur, farBlur, saturate(coc * 1.6 - 0.6));
+            c = lerp(c, blurred, smoothstep(0.0, 1.0, coc));
+        }
     }
     if (bloom.z > 0.0) {
         c += g_src.SampleLevel(g_linear, i.uv, 0).rgb * bloom.z;
@@ -2301,10 +2340,12 @@ void GfxRenderingAPIDX11::ModernEndWorld(const ModernSceneParams& params, const 
     TextureData& fbTex = mTextures[fb.texture_id];
     const bool doPrerender = view.prerender[2] > view.prerender[0] + 0.01f && view.prerender[3] > view.prerender[1];
     const bool doExposure = params.atmosphere[2] > 0.0f;
+    // Depth of field needs real depth: not on pre-rendered pictures
+    const bool doDof = params.cinema[0] > 0.0f && fb.depth_stencil_srv != nullptr && !doPrerender;
     if (!view.valid || fb.render_target_view == nullptr || fbTex.texture == nullptr ||
         (aoStrength <= 0.0f && bloomIntensity <= 0.0f && gradeAmount <= 0.0f && sharpen <= 0.0f &&
          params.reflect[0] <= 0.0f && params.reflect[1] <= 0.0f && params.atmosphere[0] <= 0.0f && !doExposure &&
-         !doPrerender && vignette <= 0.0f)) {
+         !doPrerender && !doDof && vignette <= 0.0f)) {
         ModernResetStateCache();
         return;
     }
@@ -2431,6 +2472,10 @@ void GfxRenderingAPIDX11::ModernEndWorld(const ModernSceneParams& params, const 
     if (doPrerender) {
         memcpy(cb.prerender, view.prerender, sizeof(cb.prerender));
     }
+    if (doDof) {
+        cb.dof[0] = std::clamp(params.cinema[0], 0.0f, 1.0f);
+        cb.dof[1] = std::max(params.cinema[1], 0.0f);
+    }
     ModernUpdateBuffer(mModernPostCb.Get(), &cb, sizeof(cb));
 
     // Shared state of the full-screen passes; the depth buffer is unbound so it can be read
@@ -2510,8 +2555,9 @@ void GfxRenderingAPIDX11::ModernEndWorld(const ModernSceneParams& params, const 
         }
     }
 
-    // Blurred copies of the frame (half to 1/32 size): picture beside pre-rendered backgrounds, eye adaptation
-    if (doPrerender || doExposure || (doShafts && indoors)) {
+    // Blurred copies of the frame (half to 1/32 size): picture beside pre-rendered backgrounds, eye adaptation, depth
+    // of field
+    if (doPrerender || doExposure || (doShafts && indoors) || doDof) {
         uint32_t srcW = width, srcH = height;
         ID3D11ShaderResourceView* srcSrv = mModernScene.srv.Get();
         for (int i = 0; i < 5; i++) {
@@ -2568,17 +2614,19 @@ void GfxRenderingAPIDX11::ModernEndWorld(const ModernSceneParams& params, const 
     mContext->RSSetViewports(1, &vp);
     bind(mModernScene.srv.Get(), depthSrv, doAo ? mModernAo[0].srv.Get() : nullptr,
          bloomIntensity > 0.0f ? mModernBloom[0].srv.Get() : nullptr);
-    ID3D11ShaderResourceView* extraSrvs[4] = {
+    ID3D11ShaderResourceView* extraSrvs[6] = {
         doReflect ? mModernReflect.srv.Get() : nullptr,
         doPrerender ? mModernBlur[3].srv.Get() : nullptr,
         doExposure ? mModernExposure[mModernExposureIndex].srv.Get() : nullptr,
         doShafts ? mModernShafts.srv.Get() : nullptr,
+        doDof ? mModernBlur[1].srv.Get() : nullptr,
+        doDof ? mModernBlur[2].srv.Get() : nullptr,
     };
-    mContext->PSSetShaderResources(4, 4, extraSrvs);
+    mContext->PSSetShaderResources(4, 6, extraSrvs);
     ModernFullscreenPass(mModernCompositePs[msaa ? 1 : 0].Get(), nullptr, mModernBlendOpaque.Get());
     unbind();
-    ID3D11ShaderResourceView* noSrvs[4] = {};
-    mContext->PSSetShaderResources(4, 4, noSrvs);
+    ID3D11ShaderResourceView* noSrvs[6] = {};
+    mContext->PSSetShaderResources(4, 6, noSrvs);
 
     ModernRestoreTarget();
     ModernResetStateCache();

@@ -430,21 +430,106 @@ void UiUpscale(const uint8_t* rgba, int w, int h, int mode, std::vector<uint8_t>
     if (how.denoise > 0.0f) {
         UiDenoise(img, how.denoise);
     }
-    UiImage big(1, 1);
-    if (std::min(w, h) >= 32) {
-        const UiImage dcci = UiDcci2x(UiDcci2x(img, how.edgeGradient), how.edgeGradient);
-        // Source texel x landed on 4x; its centre belongs at 4x + 1.5
-        big = UiImage(dcci.w, dcci.h);
-        for (int y = 0; y < big.h; y++) {
-            for (int x = 0; x < big.w; x++) {
-                const float* p = dcci.AtClamped(x - 2, y - 2);
-                std::copy(p, p + 4, big.At(x, y));
+    // Panorama faces are 253x249 pictures padded to 256x256 with white: only the picture itself is rebuilt, so the
+    // padding does not bleed into its edges (a dark line where two faces meet)
+    int cw = w;
+    int ch = h;
+    if (mode == UPSCALE_ROOM) {
+        const uint8_t* pad = rgba + ((size_t)w * h - 1) * 4;
+        auto isPad = [&](int x, int y) { return std::equal(pad, pad + 4, rgba + ((size_t)y * w + x) * 4); };
+        auto columnIsPad = [&](int x) {
+            for (int y = 0; y < h; y++) {
+                if (!isPad(x, y)) {
+                    return false;
+                }
             }
+            return true;
+        };
+        auto rowIsPad = [&](int y) {
+            for (int x = 0; x < w; x++) {
+                if (!isPad(x, y)) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        while (cw > w / 2 && columnIsPad(cw - 1)) {
+            cw--;
         }
+        while (ch > h / 2 && rowIsPad(ch - 1)) {
+            ch--;
+        }
+    }
+    UiImage content(cw, ch);
+    for (int y = 0; y < ch; y++) {
+        std::copy(img.At(0, y), img.At(0, y) + (size_t)cw * 4, content.At(0, y));
+    }
+    UiImage big(1, 1);
+    if (std::min(cw, ch) >= 32) {
+        const UiImage dcci = UiDcci2x(UiDcci2x(content, how.edgeGradient), how.edgeGradient);
+        // Source texel x landed on 4x; its centre belongs at 4x + 1.5: shifted by exactly 1.5 (half way between two
+        // pixels), so pictures drawn side by side (panorama faces) still meet where the originals meet
+        big = UiImage(dcci.w, dcci.h);
+        UiParallelRows(big.h, [&](int y0, int y1) {
+            for (int y = y0; y < y1; y++) {
+                for (int x = 0; x < big.w; x++) {
+                    const float* a = dcci.AtClamped(x - 1, y - 1);
+                    const float* b = dcci.AtClamped(x - 2, y - 1);
+                    const float* c = dcci.AtClamped(x - 1, y - 2);
+                    const float* d = dcci.AtClamped(x - 2, y - 2);
+                    float* o = big.At(x, y);
+                    for (int k = 0; k < 4; k++) {
+                        o[k] = (a[k] + b[k] + c[k] + d[k]) * 0.25f;
+                    }
+                }
+            }
+        });
     } else {
-        big = UiCubicUp(img, kUiUpscale);
+        big = UiCubicUp(content, kUiUpscale);
     }
     UiSteepen(big, how);
+    if (cw != w || ch != h) {
+        UiImage padded(w * kUiUpscale, h * kUiUpscale);
+        for (int y = 0; y < big.h; y++) {
+            std::copy(big.At(0, y), big.At(0, y) + (size_t)big.w * 4, padded.At(0, y));
+        }
+        big = std::move(padded);
+    }
+
+    if (mode == UPSCALE_ROOM) {
+        // Room pictures can be one face of a panorama drawn next to the others: near the picture's edges the rebuild
+        // has no neighbours to look at, so it fades into a plain bilinear enlargement there (and is plain over the
+        // padding) and adjacent faces meet seamlessly
+        const float border = 2.5f * kUiUpscale;
+        const int right = cw * kUiUpscale - 1;
+        const int bottom = ch * kUiUpscale - 1;
+        UiParallelRows(big.h, [&](int y0, int y1) {
+            for (int y = y0; y < y1; y++) {
+                for (int x = 0; x < big.w; x++) {
+                    const float edge = (float)std::max(std::min({ x, right - x, y, bottom - y }), 0);
+                    if (edge >= border) {
+                        continue;
+                    }
+                    const float t = edge / border;
+                    const float sx = std::clamp((x + 0.5f) / kUiUpscale - 0.5f, 0.0f, (float)(w - 1));
+                    const float sy = std::clamp((y + 0.5f) / kUiUpscale - 0.5f, 0.0f, (float)(h - 1));
+                    const int ix = std::min((int)sx, w - 2 >= 0 ? w - 2 : 0);
+                    const int iy = std::min((int)sy, h - 2 >= 0 ? h - 2 : 0);
+                    const float fx = sx - ix;
+                    const float fy = sy - iy;
+                    const float* a = img.AtClamped(ix, iy);
+                    const float* b = img.AtClamped(ix + 1, iy);
+                    const float* c = img.AtClamped(ix, iy + 1);
+                    const float* d = img.AtClamped(ix + 1, iy + 1);
+                    float* o = big.At(x, y);
+                    for (int k = 0; k < 4; k++) {
+                        const float plain = (a[k] * (1 - fx) + b[k] * fx) * (1 - fy) + (c[k] * (1 - fx) + d[k] * fx) * fy;
+                        o[k] = plain + (o[k] - plain) * t * t * (3.0f - 2.0f * t);
+                    }
+                }
+            }
+        });
+    }
 
     out.resize((size_t)big.w * big.h * 4);
     for (int y = 0; y < big.h; y++) {
@@ -486,6 +571,48 @@ extern "C" bool gfx_modern_upscale_picture(const uint8_t* rgba, uint32_t width, 
 
 namespace Fast {
 namespace {
+
+// Pre-rendered panoramas (rooms with a turning camera) are 256x256 colour-indexed pictures drawn in 64x32 tiles:
+// rebuilt tile by tile they would show seams, so each picture is rebuilt whole once, with its palette, and the tiles
+// are cut from it. The last few rebuilt pictures are kept (a room has up to four).
+struct Panorama {
+    const uint8_t* image;
+    const uint8_t* palettes[2];
+    int width;
+    int height;
+    std::vector<uint8_t> rgba; // width * kUiUpscale x height * kUiUpscale
+};
+std::list<Panorama> sPanoramas;
+
+const Panorama& RebuiltPanorama(const uint8_t* image, int width, int height, const uint8_t* pal0, const uint8_t* pal1) {
+    for (auto it = sPanoramas.begin(); it != sPanoramas.end(); ++it) {
+        if (it->image == image && it->palettes[0] == pal0 && it->palettes[1] == pal1) {
+            sPanoramas.splice(sPanoramas.begin(), sPanoramas, it);
+            return sPanoramas.front();
+        }
+    }
+    std::vector<uint8_t> src((size_t)width * height * 4);
+    const uint8_t* pals[2] = { pal0, pal1 };
+    for (size_t i = 0; i < (size_t)width * height; i++) {
+        const uint8_t idx = image[i];
+        const uint8_t* entry = pals[idx / 128] + (idx % 128) * 2;
+        const uint16_t col16 = (uint16_t)((entry[0] << 8) | entry[1]); // big endian RGBA5551
+        src[i * 4 + 0] = SCALE_5_8(col16 >> 11);
+        src[i * 4 + 1] = SCALE_5_8((col16 >> 6) & 0x1F);
+        src[i * 4 + 2] = SCALE_5_8((col16 >> 1) & 0x1F);
+        src[i * 4 + 3] = (col16 & 1) ? 255 : 0;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    Panorama p = { image, { pal0, pal1 }, width, height, {} };
+    UiUpscale(src.data(), width, height, UPSCALE_ROOM, p.rgba);
+    SPDLOG_INFO("Modern: rebuilt a {}x{} panorama at {}x in {:.1f} ms", width, height, kUiUpscale,
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    sPanoramas.push_front(std::move(p));
+    while (sPanoramas.size() > 8) {
+        sPanoramas.pop_back();
+    }
+    return sPanoramas.front();
+}
 
 void UploadTextureUi(GfxRenderingAPI* rapi, bool modernQuality, const uint8_t* rgba, uint32_t width,
                      uint32_t height) {
@@ -1509,6 +1636,41 @@ void Interpreter::ImportTextureCi8(int tile, bool importReplacement) {
         return;
     }
 
+    // Tile of a pre-rendered panorama (between gSPModernUiUpscale(2) and 0): cut from the whole picture rebuilt at 4x
+    const bool roomPicture = mModernTextureQuality && sModernUiUpscale == UPSCALE_ROOM;
+    const Fast::Texture* whole = metadata->resource.get();
+    if (roomPicture && !importReplacement && whole != nullptr && whole->ImageData != nullptr &&
+        whole->Type == Fast::TextureType::Palette8bpp && whole->Width <= 512 && whole->Height <= 512 &&
+        lineSizeBytes > 0 && fullImageLineSizeBytes == whole->Width && addr >= whole->ImageData &&
+        addr < whole->ImageData + (size_t)whole->Width * whole->Height) {
+        const size_t offset = (size_t)(addr - whole->ImageData);
+        const uint32_t x0 = (uint32_t)(offset % whole->Width);
+        const uint32_t y0 = (uint32_t)(offset / whole->Width);
+        const uint32_t w = lineSizeBytes;
+        const uint32_t h = sizeBytes / lineSizeBytes;
+        const uint32_t tileW = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].uls, mRdp->texture_tile[tile].lrs);
+        const uint32_t tileH = GetTileSizeFromCoordinates(mRdp->texture_tile[tile].ult, mRdp->texture_tile[tile].lrt);
+        static int sQaPanoramaLogs = 0;
+        if (!(x0 + w <= whole->Width && y0 + h <= whole->Height && tileW == w && tileH == h) && sQaPanoramaLogs < 12) {
+            sQaPanoramaLogs++;
+            SPDLOG_INFO("Modern QA: panorama tile not cut: x0 {} y0 {} w {} h {} tile {}x{} image {}x{}", x0, y0, w, h,
+                        tileW, tileH, whole->Width, whole->Height);
+        }
+        if (x0 + w <= whole->Width && y0 + h <= whole->Height && tileW == w && tileH == h) {
+            const Panorama& pano =
+                RebuiltPanorama(whole->ImageData, whole->Width, whole->Height, mRdp->palettes[0], mRdp->palettes[1]);
+            const uint32_t bigW = (uint32_t)pano.width * kUiUpscale;
+            std::vector<uint8_t> cut((size_t)w * kUiUpscale * h * kUiUpscale * 4);
+            for (uint32_t r = 0; r < h * kUiUpscale; r++) {
+                memcpy(&cut[(size_t)r * w * kUiUpscale * 4],
+                       &pano.rgba[((size_t)(y0 * kUiUpscale + r) * bigW + x0 * kUiUpscale) * 4],
+                       (size_t)w * kUiUpscale * 4);
+            }
+            mRapi->UploadTexture(cut.data(), w * kUiUpscale, h * kUiUpscale);
+            return;
+        }
+    }
+
     for (uint32_t i = 0, j = 0; i < sizeBytes; j += fullImageLineSizeBytes - lineSizeBytes) {
         for (uint32_t k = 0; k < lineSizeBytes; i++, k++, j++) {
             uint8_t idx = addr[j];
@@ -1560,6 +1722,10 @@ void Interpreter::ImportTextureCi8(int tile, bool importReplacement) {
         height = tile_h;
     }
 
+    if (roomPicture && fullImageLineSizeBytes != lineSizeBytes) {
+        mRapi->UploadTexture(mTexUploadBuffer, width, height);
+        return;
+    }
     UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
 }
 
@@ -4819,7 +4985,7 @@ bool gfx_modern_handler_custom(F3DGfx** cmd0) {
             gfx->ModernWorldOpaqueEnd();
             break;
         case MODERN_UI_UPSCALE:
-            sModernUiUpscale = cmd->words.w1 != 0 ? UPSCALE_TITLE : UPSCALE_OFF;
+            sModernUiUpscale = cmd->words.w1 == 2 ? UPSCALE_ROOM : cmd->words.w1 != 0 ? UPSCALE_TITLE : UPSCALE_OFF;
             break;
         default:
             break;
