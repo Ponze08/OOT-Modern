@@ -673,13 +673,14 @@ void GfxRenderingAPIDX11::UploadTexture(const uint8_t* rgba32_buf, uint32_t widt
     }
 
     // Modern renderer material hints: 1 = see-through parts, 2 = green, 4 = grey (tinted by the game's colours),
-    // 8 = olive / yellow-green
+    // 8 = olive / yellow-green; 16 = sky painted on the scenery
     texture_data->modern_class = 0;
     if (width * height <= 256 * 256) {
         uint64_t sum[3] = { 0, 0, 0 };
-        uint32_t solid = 0;
+        uint32_t solid = 0, half = 0;
         for (uint32_t t = 0; t < width * height; t++) {
             const uint8_t* px = &rgba32_buf[t * 4];
+            half += px[3] >= 16 && px[3] <= 239 ? 1 : 0;
             if (px[3] >= 128) {
                 sum[0] += px[0];
                 sum[1] += px[1];
@@ -690,15 +691,25 @@ void GfxRenderingAPIDX11::UploadTexture(const uint8_t* rgba32_buf, uint32_t widt
         const float coverage = (float)solid / (float)(width * height);
         if (solid > 0 && coverage > 0.05f && coverage < 0.97f) {
             const float r = (float)sum[0] / solid, g = (float)sum[1] / solid, b = (float)sum[2] / solid;
+            // Branches with leaves are mostly holes with sharp edges (16 to 38% solid in the game's trees). Rock drawn
+            // in shades of grey has its brightness as alpha too, and rock with moss is solid except along its edge
+            const bool crown = coverage < 0.62f && half < width * height * 0.45f;
             uint8_t cls = 1;
             if (g > r * 1.03f && g > b * 1.1f && g > 30.0f) {
                 cls |= 2;
             } else if (std::max(r, std::max(g, b)) - std::min(r, std::min(g, b)) < 18.0f) {
-                cls |= 4;
+                cls |= crown ? 4 : 0;
             } else if (g >= r * 0.85f && g > b * 1.2f && g > 30.0f) {
-                cls |= 8;
+                cls |= crown ? 8 : 0;
             }
             texture_data->modern_class = cls;
+        } else if (coverage >= 0.97f) {
+            // Light blue with soft clouds: of the game's textures only the dome over the castle courtyard has these
+            // proportions (water, ice and crystal have less red or a brighter blue)
+            const float r = (float)sum[0] / solid, g = (float)sum[1] / solid, b = (float)sum[2] / solid;
+            if (b > 175.0f && b < 205.0f && r > b * 0.3f && r < b * 0.45f && g > b * 0.6f && g < b * 0.69f) {
+                texture_data->modern_class = 16;
+            }
         }
     }
 

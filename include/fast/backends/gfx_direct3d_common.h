@@ -123,7 +123,8 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
 
     // Modern renderer (gfx_direct3d11_modern.cpp)
     bool ModernSupported() override;
-    void ModernBeginWorld(const ModernSceneParams& params, const float* casters, size_t numCasters) override;
+    void ModernBeginWorld(const ModernSceneParams& params, const float* casters, size_t numCasters,
+                          const ModernCutouts& cutouts) override;
     void ModernEndWorld(const ModernSceneParams& params, const ModernViewInfo& view) override;
     void ModernOpaqueEnd(const ModernSceneParams& params, const ModernViewInfo& view, const float* foliage,
                          size_t numFoliage) override;
@@ -241,6 +242,11 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     size_t mModernShadowVbVertices = 0;
     Microsoft::WRL::ComPtr<ID3D11VertexShader> mModernShadowVs;
     Microsoft::WRL::ComPtr<ID3D11InputLayout> mModernShadowLayout;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> mModernCutoutVb;
+    size_t mModernCutoutVbVertices = 0;
+    Microsoft::WRL::ComPtr<ID3D11VertexShader> mModernCutoutVs;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernCutoutPs;
+    Microsoft::WRL::ComPtr<ID3D11InputLayout> mModernCutoutLayout;
     Microsoft::WRL::ComPtr<ID3D11VertexShader> mModernFullscreenVs;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernAoPs[2];
     Microsoft::WRL::ComPtr<ID3D11PixelShader> mModernAoBlurPs;

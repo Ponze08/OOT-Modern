@@ -73,5 +73,17 @@ struct ModernViewInfo {
     bool valid;
 };
 
+// Surfaces with holes (tree crowns, fences, gates) for the shadow map, which needs the shape of their texture
+struct ModernCutoutBatch {
+    uint32_t textureId;
+    uint32_t numVertices;
+};
+struct ModernCutouts {
+    const float* vertices; // 8 floats each: world position, texture coordinates, their limits (0: none), 1 for leaves
+    size_t numVertices;
+    const ModernCutoutBatch* batches; // runs of vertices that share a texture, in order
+    size_t numBatches;
+};
+
 } // namespace Fast
 #endif

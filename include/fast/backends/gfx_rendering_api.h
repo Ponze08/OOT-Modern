@@ -86,7 +86,8 @@ class GfxRenderingAPI {
         return false;
     }
     // Draws the sun shadow map from the casters (9 floats per triangle) and binds the lighting state.
-    virtual void ModernBeginWorld(const ModernSceneParams& params, const float* casters, size_t numCasters) {
+    virtual void ModernBeginWorld(const ModernSceneParams& params, const float* casters, size_t numCasters,
+                                  const ModernCutouts& cutouts) {
     }
     // Applies the screen-space effects to the current render target.
     virtual void ModernEndWorld(const ModernSceneParams& params, const ModernViewInfo& view) {

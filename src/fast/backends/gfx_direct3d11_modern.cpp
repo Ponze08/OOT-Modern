@@ -33,6 +33,19 @@ namespace Fast {
 
 namespace {
 
+// Colour of the scene's light, brightest channel 1: dividing by it gives back the colour of the surface
+void LightTint(const ModernSceneParams& params, float tint[4]) {
+    float most = 0.0f;
+    for (int i = 0; i < 3; i++) {
+        tint[i] = params.skyColor[i] + params.sunColor[i] * 0.7f;
+        most = std::max(most, tint[i]);
+    }
+    for (int i = 0; i < 3; i++) {
+        tint[i] = most > 0.0f ? tint[i] / most : 1.0f;
+    }
+    tint[3] = 0.0f;
+}
+
 // Matches cbuffer ModernCB in default.shader.hlsl
 struct ModernWorldCB {
     float sunDir[4];
@@ -56,6 +69,7 @@ struct ModernWorldCB {
 
 struct ModernShadowCB {
     float rows[4][4];
+    float wind[4];
 };
 
 // Matches cbuffer PostCB in kPostShader
@@ -87,11 +101,46 @@ constexpr int kBloomLevels = 5;
 const char* kShadowShader = R"(
 cbuffer ShadowCB : register(b0) {
     float4 rows[4];
+    float4 wind; // x, z: wind direction; y: sway of the leaves in world units; w: time
 };
 
 float4 VSShadow(float3 pos : POSITION) : SV_Position {
     float4 p = float4(pos, 1.0);
     return float4(dot(rows[0], p), dot(rows[1], p), dot(rows[2], p), 1.0);
+}
+
+// Surfaces with holes: only the opaque part of their texture casts
+Texture2D g_cutout : register(t0);
+SamplerState g_cutoutSampler : register(s0);
+
+struct CutoutVertex {
+    float4 pos : SV_Position;
+    float2 uv : TEXCOORD0;
+    nointerpolation float2 limit : TEXCOORD1; // highest texture coordinates, 0: the texture repeats
+};
+
+CutoutVertex VSCutout(float3 pos : POSITION, float2 uv : TEXCOORD0, float2 limit : TEXCOORD1, float leaves : TEXCOORD2) {
+    if (leaves > 0.5) {
+        // The same sway as in the world shader
+        float t = wind.w;
+        float phase = dot(pos.xz, float2(0.021, 0.017)) + pos.y * 0.013;
+        float sway = sin(t * 1.7 + phase) * 0.6 + sin(t * 3.1 + phase * 2.3) * 0.25 + sin(t * 7.0 + phase * 5.0) * 0.15;
+        pos += float3(wind.x, sin(t * 2.3 + phase * 1.7) * 0.3, wind.z) * sway * wind.y;
+    }
+    CutoutVertex o;
+    o.pos = VSShadow(pos);
+    o.uv = uv;
+    o.limit = limit;
+    return o;
+}
+
+void PSCutout(CutoutVertex i) {
+    float2 size;
+    g_cutout.GetDimensions(size.x, size.y);
+    float2 uv = i.uv;
+    if (i.limit.x > 0.0) uv.x = clamp(uv.x, 0.5 / size.x, i.limit.x);
+    if (i.limit.y > 0.0) uv.y = clamp(uv.y, 0.5 / size.y, i.limit.y);
+    clip(g_cutout.Sample(g_cutoutSampler, uv).a - 0.35);
 }
 )";
 
@@ -278,9 +327,10 @@ float4 PSUp(VSOut i) : SV_Target {
 R"(
 float3 Grade(float3 c, float2 uv) {
     float amount = grade.x;
-    // Contrast on mid-tones and highlights; the darks keep their detail instead of sinking into black
+    // Contrast on the mid-tones; the darks keep their detail instead of sinking into black, the lights theirs
+    // instead of burning to white
     float3 s = c * c * (3.0 - 2.0 * c);
-    c = lerp(c, max(s, c * 0.85), grade.z * amount * smoothstep(0.06, 0.4, c));
+    c = lerp(c, max(s, c * 0.85), grade.z * amount * smoothstep(0.06, 0.4, c) * (1.0 - 0.7 * smoothstep(0.6, 0.95, c)));
     float l = dot(c, float3(0.2126, 0.7152, 0.0722));
     float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
     c = lerp(float3(l, l, l), c, 1.0 + grade.y * amount * (1.0 - sat));
@@ -411,12 +461,20 @@ float4 PSReflect(VSOut i) : SV_Target {
 )"
 // (split: MSVC limits each string literal to 16 KB)
 R"(
-// Light shafts (quarter resolution): the sky, and very bright openings indoors, smeared towards the light
-float ShaftSource(float2 uv, float threshold) {
+// Light shafts (quarter resolution): the sky, and very bright openings indoors, smeared towards the light.
+// x: the light that comes from there, y: how much it counts. Something held up to the camera (an item just found)
+// shades too little air to leave a dark trail across the sky, so outdoors what is that near does not count.
+float2 ShaftSource(float2 uv, float threshold, bool outdoors) {
     float3 c = g_scene.SampleLevel(g_linear, uv, 0).rgb;
     float l = dot(c, float3(0.2126, 0.7152, 0.0722));
-    float sky = LoadDepth(int2(uv * target.xy)) >= 0.99999 ? smoothstep(0.2, 0.6, l) : 0.0;
-    return max(sky, smoothstep(threshold, threshold + 0.12, l));
+    int2 p = int2(uv * target.xy);
+    float d = LoadDepth(p);
+    float sky = d >= 0.99999 ? smoothstep(0.2, 0.6, l) : 0.0;
+    float counts = 1.0;
+    if (outdoors && d < 0.99999) {
+        counts = smoothstep(120.0, 320.0, length(WorldPos(p + 0.5, d) - eye.xyz));
+    }
+    return float2(max(sky, smoothstep(threshold, threshold + 0.12, l)), counts);
 }
 
 float4 PSShafts(VSOut i) : SV_Target {
@@ -424,7 +482,8 @@ float4 PSShafts(VSOut i) : SV_Target {
     float2 lightUv = shafts.yz;
     float visibility = shafts.w;
     float sourceThreshold = shaftColor.w;
-    if (shafts.y < -5.0) {
+    bool outdoors = shafts.y >= -5.0;
+    if (!outdoors) {
         // Indoors: rays leave the bright openings (windows, doors), from the centre of what is bright on screen
         float4 e = g_aux.Load(int3(0, 0, 0));
         float4 o = g_aux.Load(int3(1, 0, 0));
@@ -436,14 +495,21 @@ float4 PSShafts(VSOut i) : SV_Target {
     float2 uv = i.uv + stepUv * Ign(i.pos.xy);
     float weight = 1.0;
     float sum = 0.0;
+    float counted = 0.0;
+    float total = 1e-4;
     [loop] for (int k = 0; k < kSteps; k++) {
         if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
             break;
         }
-        sum += ShaftSource(uv, sourceThreshold) * weight;
+        float2 source = ShaftSource(uv, sourceThreshold, outdoors);
+        sum += source.x * source.y * weight;
+        counted += source.y * weight;
+        total += weight;
         weight *= 0.96;
         uv += stepUv;
     }
+    // The part of the way that did not count is taken as the rest of it
+    sum *= total / max(counted, total * 0.3);
     return float4(sum * (1.0 / 18.0) * shafts.x * visibility, 0.0, 0.0, 1.0);
 }
 
@@ -482,7 +548,9 @@ float4 PSExposure(VSOut i) : SV_Target {
     if (i.pos.x >= 1.0) {
         return float4(bright / 256.0, threshold, 0.0, 1.0);
     }
-    float wanted = exposure.x > 0.0 ? clamp(exposure.x / max(avg, 0.004), exposure.y, exposure.z) : 1.0;
+    // Views full of light (pale sand, white walls) close the eye further, so what is bright keeps its detail
+    float lowest = lerp(exposure.y, 0.7, smoothstep(0.42, 0.68, avg));
+    float wanted = exposure.x > 0.0 ? clamp(exposure.x / max(avg, 0.004), lowest, exposure.z) : 1.0;
     float prev = g_aux.Load(int3(0, 0, 0)).r;
     prev = prev > 0.0 ? prev : wanted;
     float2 c2 = bright > 0.0 ? centre / bright : float2(0.5, 0.5);
@@ -562,10 +630,21 @@ float4 PSComposite(VSOut i) : SV_Target {
         }
     }
     if (bloom.z > 0.0) {
-        c += g_src.SampleLevel(g_linear, i.uv, 0).rgb * bloom.z;
+        // The brighter a surface already is the less it gains: pale ground and walls keep their texture
+        c += g_src.SampleLevel(g_linear, i.uv, 0).rgb * bloom.z * saturate(1.0 - c);
     }
     if (shafts.x > 0.0) {
-        float s = g_shafts.SampleLevel(g_linear, i.uv, 0).r;
+        // Every texel starts its march at another point: the average of 4 x 4 of them hides the grain
+        float sw, sh;
+        g_shafts.GetDimensions(sw, sh);
+        float2 st = 1.0 / float2(sw, sh);
+        float s = 0.25 * (g_shafts.SampleLevel(g_linear, i.uv - st, 0).r + g_shafts.SampleLevel(g_linear, i.uv + st, 0).r +
+                          g_shafts.SampleLevel(g_linear, i.uv + float2(st.x, -st.y), 0).r +
+                          g_shafts.SampleLevel(g_linear, i.uv + float2(-st.x, st.y), 0).r);
+        // Between the eye and what is near there is little air to light up: characters keep their colours
+        if (d < 0.99999) {
+            s *= lerp(0.35, 1.0, smoothstep(100.0, 900.0, length(WorldPos(p + 0.5, d) - eye.xyz)));
+        }
         c += shaftColor.rgb * s * (1.0 - 0.5 * saturate(dot(c, float3(0.333, 0.333, 0.333))));
     }
     if (exposure.x > 0.0) {
@@ -703,8 +782,9 @@ struct ModernGrassCB {
     float player[4];
     float eye[4];
     float centre[4];  // x, z, map texels
-    float fallback[4];
-    float tint[4];    // colour of the scene light (to tell grass from dirt by the ground's colour)
+    float fallback[4]; // w: 1 in rooms
+    float tint[4];     // colour of the scene light (to tell grass from dirt by the ground's colour)
+    float visible[4];  // part of the target the world is drawn in: left, top, right, bottom
 };
 
 constexpr uint32_t kGrassMapSize = 512;
@@ -794,9 +874,41 @@ float Fbm(float2 p) {
     return v;
 }
 
+uint3 Random3(uint3 v) {
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return v;
+}
+
+// At most one star per cell of a grid on the faces of a cube around the camera: they stay round and evenly spread from
+// the horizon to the zenith. pixel: size of a pixel on the unit sphere
+float3 Stars(float3 dir, float pixel, float time) {
+    float3 a = abs(dir);
+    uint face = a.y >= max(a.x, a.z) ? 0u : (a.x >= a.z ? 2u : 4u);
+    float3 d = face == 0u ? dir.xzy : (face == 2u ? dir.yzx : dir.xyz);
+    float2 cell = floor(d.xy / abs(d.z) * 48.0);
+    float3 r = float3(Random3(uint3(uint2(int2(cell) + 64), face + (d.z < 0.0 ? 1u : 0u))) >> 8u) / 16777216.0;
+    if (r.z > 0.4) {
+        return float3(0.0, 0.0, 0.0);
+    }
+    float3 star = normalize(float3((cell + 0.1 + 0.8 * r.xy) / 48.0, d.z < 0.0 ? -1.0 : 1.0));
+    float bright = pow(1.0 - r.z / 0.4, 5.0); // many faint stars, few bright ones
+    float size = max(0.0011 + 0.0012 * bright, pixel);
+    float light = (0.16 + 0.95 * bright) * (0.85 + 0.15 * sin(time * 2.0 + r.x * 60.0));
+    float3 tint = lerp(float3(1.0, 0.88, 0.76), float3(0.78, 0.87, 1.0), frac(r.y * 37.0));
+    return tint * light * smoothstep(1.0, 0.25, length(d - star) / size);
+}
+
 float4 PSSky(VSOut i) : SV_Target {
     float2 ndc = float2(i.uv.x * 2.0 - 1.0, 1.0 - i.uv.y * 2.0);
     float3 dir = normalize(camForward.xyz + camRight.xyz * ndc.x + camUp.xyz * ndc.y);
+    float pixel = length(ddy(dir));
     float h = dir.y;
     float day = sunDir.w;
     float overcast = horizon.w;
@@ -804,6 +916,9 @@ float4 PSSky(VSOut i) : SV_Target {
     // Sky gradient from the scene's fog colour at the horizon (so distant terrain blends in) to the zenith
     float3 col = lerp(horizon.rgb, zenith.rgb, pow(saturate(h), 0.5));
     col = h < 0.0 ? horizon.rgb * (1.0 + h * 0.4) : col;
+    // The night sky is clearest low down: far hills and buildings stand out dark against it
+    float night = 1.0 - day;
+    col += float3(0.012, 0.045, 0.13) * night * night * exp(-5.0 * saturate(h)) * (1.0 - overcast * 0.7);
 
     // Sun glow (stronger near the horizon at dawn and dusk) and disc
     float cs = dot(dir, sunDir.xyz);
@@ -813,18 +928,14 @@ float4 PSSky(VSOut i) : SV_Target {
     col = lerp(col, sunColor.rgb * 1.3 + 0.35, disc);
 
     // Moon and stars at night
-    float night = 1.0 - day;
     float cm = dot(dir, -sunDir.xyz);
     float moon = smoothstep(0.99955, 0.99975, cm) * night * (1.0 - overcast);
     float moonShade = 0.75 + 0.25 * Noise(dir.xz * 900.0);
     col = lerp(col, float3(0.86, 0.88, 0.93) * moonShade, moon);
     col += float3(0.5, 0.55, 0.7) * pow(saturate(cm), 200.0) * 0.25 * night;
     if (h > 0.0 && night > 0.05) {
-        float3 sd = dir * 420.0;
-        float2 cell = floor(sd.xz / max(h, 0.15) * 0.35);
-        float star = Hash2(cell);
-        float twinkle = 0.6 + 0.4 * sin(camForward.w * 3.0 + star * 50.0);
-        col += step(0.9965, star) * twinkle * night * clouds.w * saturate(h * 4.0) * (1.0 - overcast);
+        col += Stars(dir, pixel, camForward.w) * night * night * clouds.w * smoothstep(0.0, 0.3, h) * (1.0 - overcast) *
+               (1.0 - moon);
     }
 
     // Clouds on a plane above the world, lit by the sun from the side
@@ -836,6 +947,7 @@ float4 PSSky(VSOut i) : SV_Target {
         float lit = saturate(0.55 + (detail - 0.5) * 1.4 + dot(normalize(float3(dir.x, 0.0, dir.z) + 1e-4), sunDir.xyz) * 0.25);
         float3 shadowSide = lerp(horizon.rgb, zenith.rgb, 0.45) * lerp(0.75, 0.55, overcast);
         float3 sunSide = lerp(float3(1.0, 1.0, 1.0), sunColor.rgb, 0.35) * lerp(1.0, 0.75, overcast) * (0.25 + 0.75 * day);
+        sunSide = lerp(float3(0.10, 0.13, 0.23), sunSide, saturate(day * 4.0)); // by the light of the moon
         float3 cloudCol = lerp(shadowSide, sunSide, lit);
         cloudCol += sunColor.rgb * pow(saturate(cs), 12.0) * 0.5 * day * (1.0 - cover * 0.5);
         col = lerp(col, cloudCol, cover * smoothstep(0.0, 0.12, h) * 0.95);
@@ -859,6 +971,7 @@ cbuffer GrassCB : register(b0) {
     float4 centre;
     float4 fallback;
     float4 tint;
+    float4 visible;
 };
 
 cbuffer ModernCB : register(b3) {
@@ -882,11 +995,23 @@ Texture2D<float> g_depth : register(t2);
 Texture2D<float> g_shadowMap : register(t6);
 SamplerComparisonState g_shadowSampler : register(s6);
 
-float ModernPcf(float3 s, float2 texel) {
+// Samples compared with the plane of the ground, as in the world shader (default.shader.hlsl)
+float2 ModernShadowSlope(float3 N, float4 rowU, float4 rowV, float4 rowZ) {
+    float depthScale = length(rowZ.xyz);
+    float facing = -dot(N, rowZ.xyz) / depthScale; // cosine between the surface and the light
+    if (facing <= 0.0) {
+        return float2(0.0, 0.0);
+    }
+    return depthScale / max(facing, 0.06) *
+           float2(dot(N, rowU.xyz) / dot(rowU.xyz, rowU.xyz), dot(N, rowV.xyz) / dot(rowV.xyz, rowV.xyz));
+}
+
+float ModernPcf(float3 s, float2 texel, float2 slope) {
     float sum = 0.0;
     [unroll] for (int y = -1; y <= 1; y++) {
         [unroll] for (int x = -1; x <= 1; x++) {
-            sum += g_shadowMap.SampleCmpLevelZero(g_shadowSampler, s.xy + float2(x, y) * texel, s.z);
+            float2 d = float2(x, y) * texel;
+            sum += g_shadowMap.SampleCmpLevelZero(g_shadowSampler, s.xy + d, s.z + dot(d, slope));
         }
     }
     return sum / 9.0;
@@ -905,10 +1030,12 @@ float ModernShadow(float3 P) {
     float e1 = max(abs(s1.x * 4.0 - 3.0), abs(s1.y * 2.0 - 1.0));
     float farShadow = 1.0;
     if (e1 < 0.97 && s1.z < 1.0) {
-        farShadow = lerp(ModernPcf(s1, texel), 1.0, smoothstep(0.8, 0.97, e1));
+        float2 slope1 = ModernShadowSlope(float3(0.0, 1.0, 0.0), m_shadowRow[3], m_shadowRow[4], m_shadowRow[5]);
+        farShadow = lerp(ModernPcf(s1, texel, slope1), 1.0, smoothstep(0.8, 0.97, e1));
     }
     if (e0 < 0.95 && s0.z < 1.0) {
-        return lerp(ModernPcf(s0, texel), farShadow, smoothstep(0.8, 0.95, e0));
+        float2 slope0 = ModernShadowSlope(float3(0.0, 1.0, 0.0), m_shadowRow[0], m_shadowRow[1], m_shadowRow[2]);
+        return lerp(ModernPcf(s0, texel, slope0), farShadow, smoothstep(0.8, 0.95, e0));
     }
     return farShadow;
 }
@@ -967,12 +1094,15 @@ float3 WorldPos(float2 px, float d) {
     return w.xyz / w.w;
 }
 
-// Height (x) and grass coverage (y) at a world position, bilinear over the map texels that have ground
+// Height (x) and grass coverage (y) at a world position, bilinear over the map texels that have ground at about the
+// level of the nearest one: a mix of the two levels of a ledge leaves blades hanging in front of its wall
 float2 SampleMap(float2 xz) {
     int n = (int)centre.z;
     float2 t = (xz - mapRect.xy) * mapRect.z * centre.z - 0.5;
     int2 b = int2(floor(t));
     float2 f = t - b;
+    float level = g_map.Load(int3(clamp(b + int2(f + 0.5), int2(0, 0), int2(n - 1, n - 1)), 0)).x;
+    float jump = 2.5 / (mapRect.z * centre.z);
     float hs = 0.0;
     float ws = 0.0;
     float g = 0.0;
@@ -980,13 +1110,38 @@ float2 SampleMap(float2 xz) {
         int2 o = int2(k & 1, k >> 1);
         float2 v = g_map.Load(int3(clamp(b + o, int2(0, 0), int2(n - 1, n - 1)), 0));
         float w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
-        if (v.x > -50000.0) {
+        if (v.x > -50000.0 && abs(v.x - level) < jump) {
             hs += v.x * w;
             ws += w;
         }
         g += v.y * w;
     }
     return float2(ws > 0.0 ? hs / ws : -100000.0, g);
+}
+
+// Colour (rgb) and height (w) of the ground the frame shows at p, if it does: p can be off the screen, under the
+// bars of a cutscene, hidden behind something or against the sky, and those pixels say nothing about the ground
+bool GroundAt(float3 p, float slack, float slackY, out float4 ground) {
+    ground = float4(0.0, 0.0, 0.0, 0.0);
+    float4 c = ClipOf(p);
+    if (c.w <= 1.0) {
+        return false;
+    }
+    float2 ndc = c.xy / c.w;
+    float2 px = float2(viewport.x + (ndc.x * 0.5 + 0.5) * viewport.z, viewport.y + (0.5 - ndc.y * 0.5) * viewport.w);
+    if (px.x < visible.x || px.y < visible.y || px.x >= visible.z || px.y >= visible.w) {
+        return false;
+    }
+    float d = LoadDepth(int2(px));
+    if (d >= 0.99999) {
+        return false;
+    }
+    float3 vis = WorldPos(px, d);
+    if (abs(vis.y - p.y) > slackY || length(vis.xz - p.xz) > slack) {
+        return false;
+    }
+    ground = float4(g_color.Load(int3(int2(px), 0)).rgb, vis.y);
+    return true;
 }
 
 struct GrassOut {
@@ -1022,7 +1177,7 @@ GrassOut VSGrass(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         return Hidden();
     }
     float2 m = SampleMap(xz);
-    if (m.y < 0.6) {
+    if (m.y < 0.6 || m.x < -50000.0) {
         return Hidden();
     }
     // Grass coverage around the blade: borders of grass areas taper instead of ending in a wall
@@ -1042,46 +1197,43 @@ GrassOut VSGrass(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
 
     // Colour and height of the visible ground under the blade, from the frame drawn so far: the blade matches
     // the terrain texture, its lighting, shadows and fog exactly
-    float3 col = fallback.rgb;
-    float4 rc = ClipOf(root);
-    if (rc.w > 1.0) {
-        float2 ndc = rc.xy / rc.w;
-        float2 px = float2(viewport.x + (ndc.x * 0.5 + 0.5) * viewport.z,
-                           viewport.y + (0.5 - ndc.y * 0.5) * viewport.w);
-        if (px.x >= 0.0 && px.y >= 0.0 && px.x < target.x && px.y < target.y) {
-            float3 vis = WorldPos(px, LoadDepth(int2(px)));
-            float rootDist = length(root - eye.xyz);
-            if (abs(vis.y - root.y) < 10.0 && length(vis.xz - root.xz) < 10.0 + rootDist * 0.01) {
-                root.y = vis.y;
-                col = g_color.Load(int3(int2(px), 0)).rgb;
-            } else if (length(vis - eye.xyz) > rootDist - 8.0) {
-                col = g_color.Load(int3(int2(px), 0)).rgb;
-            } else {
-                // Root hidden behind something: use the ground a little closer to the camera
-                float3 toCam = normalize(float3(eye.x - root.x, 0.0, eye.z - root.z));
-                [unroll] for (int k = 1; k <= 3; k++) {
-                    float3 q = root + toCam * (12.0 * k);
-                    float4 qc = ClipOf(q);
-                    if (qc.w > 1.0) {
-                        float2 qn = qc.xy / qc.w;
-                        float2 qp = float2(viewport.x + (qn.x * 0.5 + 0.5) * viewport.z,
-                                           viewport.y + (0.5 - qn.y * 0.5) * viewport.w);
-                        float3 qv = WorldPos(qp, LoadDepth(int2(qp)));
-                        if (abs(qv.y - q.y) < 12.0 && length(qv.xz - q.xz) < 14.0) {
-                            col = g_color.Load(int3(int2(clamp(qp, float2(0.0, 0.0), target.xy - 1.0)), 0)).rgb;
-                            break;
-                        }
-                    }
-                }
+    float4 ground;
+    bool known = GroundAt(root, 10.0 + camDist * 0.01, 10.0, ground);
+    if (known) {
+        root.y = ground.w;
+    } else {
+        // Root hidden or out of the picture: the nearest visible grass, first towards the camera, then away from it
+        float2 toCam = normalize(eye.xz - root.xz + float2(0.001, 0.0));
+        [loop] for (int k = 0; k < 7 && !known; k++) {
+            float2 q = xz + toCam * (k < 3 ? 12.0 * (k + 1) : -20.0 * (1 << (k - 3)));
+            float2 qm = SampleMap(q);
+            if (qm.y > 0.5) {
+                known = GroundAt(float3(q.x, qm.x, q.y), 14.0 + camDist * 0.02, 14.0, ground);
             }
         }
+        // Ground drawn a little away from where its collision is ("known || GroundAt" would lose the colour just
+        // found: here both sides are always evaluated)
+        if (!known) {
+            known = GroundAt(root, 60.0 + camDist * 0.05, 60.0, ground);
+        }
     }
+    if (!known && fallback.w > 0.5) {
+        return Hidden();
+    }
+    float3 col = known ? ground.rgb : fallback.rgb;
 
     // Grass only where the drawn ground looks like grass, not on dirt paths and sand: the ground colour is
     // compared after removing the colour of the scene's light
     float3 albedo = col / max(tint.rgb, 0.05);
     float greenness = (albedo.g - albedo.r) / (albedo.g + albedo.r + 0.05);
     float grassLike = smoothstep(-0.07, 0.03, greenness);
+    if (fallback.w > 0.5) {
+        // Rooms: beds and rugs sound like grass underfoot, and so does the snow of the ice cavern (coloured only
+        // once the blue of its light is removed: the colour has to be there in the picture too)
+        float colourful = (max(albedo.r, albedo.g) - albedo.b) / max(max(albedo.r, albedo.g), 0.02);
+        colourful = min(colourful, (max(col.r, col.g) - col.b) / max(max(col.r, col.g), 0.02));
+        grassLike *= smoothstep(0.22, 0.38, colourful) * smoothstep(-0.06, 0.02, greenness);
+    }
     // Taller and shorter patches
     float patch = 0.5 + 0.5 * sin(xz.x * 0.011 + sin(xz.y * 0.007) * 2.0) * sin(xz.y * 0.013 + 1.7);
     float height = params.y * lerp(0.55, 1.35, Rand(seed)) * edge * lerp(0.35, 1.0, grassLike) *
@@ -1150,6 +1302,7 @@ struct ModernLeafCB {
     float eye[4];    // w: time
     float wind[4];   // x, z: direction; y: sway
     float params[4]; // leaves per triangle, leaf half length, crown area per leaf, farthest leaf
+    float tint[4];   // colour of the scene light
 };
 
 const char* kLeafShader = R"(
@@ -1161,6 +1314,7 @@ cbuffer LeafCB : register(b0) {
     float4 eye;
     float4 wind;
     float4 params;
+    float4 tint;
 };
 
 cbuffer ModernCB : register(b3) {
@@ -1321,12 +1475,18 @@ LeafOut VSLeaf(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     if (dist > params.w || dist < 25.0) {
         return Hidden();
     }
+    // Colour of the crown where the leaf is, else in the middle of its triangle (with "&&" both calls always run and
+    // the colour of the second one stays)
     float3 col;
-    if (!CrownColour(P, col) && !CrownColour((a + b + c) / 3.0, col)) {
-        return Hidden();
+    if (!CrownColour(P, col)) {
+        if (!CrownColour((a + b + c) / 3.0, col)) {
+            return Hidden();
+        }
     }
-    // Only green crowns grow leaves
-    if (!(col.g > col.r * 1.05 && col.g >= col.b * 0.9 && col.g > 0.04)) {
+    // Only green crowns grow leaves: the colour of the light is removed first, the greenish light of the night
+    // makes grey rock look green
+    float3 albedo = col / max(tint.rgb, 0.05);
+    if (!(albedo.g > albedo.r * 1.07 && albedo.g >= albedo.b * 0.9 && col.g > 0.04)) {
         return Hidden();
     }
     P += Sway(P);
@@ -1595,6 +1755,23 @@ bool GfxRenderingAPIDX11::ModernInit() {
                                           mModernShadowLayout.GetAddressOf()))) {
         return false;
     }
+    ComPtr<ID3DBlob> cutoutVs = ModernCompile(kShadowShader, "VSCutout", "vs_4_1", false);
+    ComPtr<ID3DBlob> cutoutPs = ModernCompile(kShadowShader, "PSCutout", "ps_4_1", false);
+    const D3D11_INPUT_ELEMENT_DESC cutoutInput[] = {
+        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0, 20, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 2, DXGI_FORMAT_R32_FLOAT, 0, 28, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+    };
+    if (cutoutVs == nullptr || cutoutPs == nullptr ||
+        FAILED(mDevice->CreateVertexShader(cutoutVs->GetBufferPointer(), cutoutVs->GetBufferSize(), nullptr,
+                                           mModernCutoutVs.GetAddressOf())) ||
+        FAILED(mDevice->CreatePixelShader(cutoutPs->GetBufferPointer(), cutoutPs->GetBufferSize(), nullptr,
+                                          mModernCutoutPs.GetAddressOf())) ||
+        FAILED(mDevice->CreateInputLayout(cutoutInput, 4, cutoutVs->GetBufferPointer(), cutoutVs->GetBufferSize(),
+                                          mModernCutoutLayout.GetAddressOf()))) {
+        return false;
+    }
 
     struct {
         const char* entry;
@@ -1628,7 +1805,9 @@ bool GfxRenderingAPIDX11::ModernInit() {
     rs.CullMode = D3D11_CULL_NONE;
     rs.FrontCounterClockwise = TRUE;
     rs.DepthClipEnable = FALSE; // casters in front of the light volume are clamped to it instead of lost
-    rs.SlopeScaledDepthBias = 2.0f;
+    // Small: the shaders already step off the surface and follow its slope. A larger one lets a line of light through
+    // where walls meet the ground
+    rs.SlopeScaledDepthBias = 0.5f;
     rs.ScissorEnable = FALSE;
     ThrowIfFailed(mDevice->CreateRasterizerState(&rs, mModernShadowRs.GetAddressOf()));
     rs.SlopeScaledDepthBias = 0.0f;
@@ -1740,6 +1919,7 @@ void GfxRenderingAPIDX11::ModernResetStateCache() {
     ID3D11Buffer* buffers[3] = { mPerFrameCb.Get(), mPerDrawCb.Get(), mPerPrimDepthCb.Get() };
     mContext->PSSetConstantBuffers(0, 3, buffers);
     mContext->PSSetConstantBuffers(3, 1, mModernWorldCb.GetAddressOf());
+    mContext->VSSetConstantBuffers(3, 1, mModernWorldCb.GetAddressOf());
     mContext->VSSetConstantBuffers(4, 1, mModernViewCb.GetAddressOf());
 }
 
@@ -1955,14 +2135,27 @@ void GfxRenderingAPIDX11::ModernOpaqueEnd(const ModernSceneParams& params, const
         cb.fallback[0] = params.skyColor[0] * 0.30f + 0.05f;
         cb.fallback[1] = params.skyColor[1] * 0.45f + 0.08f;
         cb.fallback[2] = params.skyColor[2] * 0.18f + 0.02f;
-        float tint[3], tintMax = 0.0f;
-        for (int i = 0; i < 3; i++) {
-            tint[i] = params.skyColor[i] + params.sunColor[i] * 0.7f;
-            tintMax = std::max(tintMax, tint[i]);
+        cb.fallback[3] = params.sunDir[3] < 0.5f ? 1.0f : 0.0f;
+        LightTint(params, cb.tint);
+        // The world is drawn inside the scissor rectangle (between the bars of a cutscene): one pixel less on every
+        // side, where the resolved picture mixes with the bars
+        cb.visible[0] = std::max(viewport[0], 0.0f);
+        cb.visible[1] = std::max(viewport[1], 0.0f);
+        cb.visible[2] = std::min(viewport[0] + viewport[2], (float)desc.Width);
+        cb.visible[3] = std::min(viewport[1] + viewport[3], (float)desc.Height);
+        D3D11_RECT scissor[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE];
+        UINT scissors = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+        mContext->RSGetScissorRects(&scissors, scissor);
+        if (scissors > 0 && scissor[0].right > scissor[0].left && scissor[0].bottom > scissor[0].top) {
+            cb.visible[0] = std::max(cb.visible[0], (float)scissor[0].left);
+            cb.visible[1] = std::max(cb.visible[1], (float)scissor[0].top);
+            cb.visible[2] = std::min(cb.visible[2], (float)scissor[0].right);
+            cb.visible[3] = std::min(cb.visible[3], (float)scissor[0].bottom);
         }
-        for (int i = 0; i < 3; i++) {
-            cb.tint[i] = tintMax > 0.0f ? tint[i] / tintMax : 1.0f;
-        }
+        cb.visible[0] += 1.0f;
+        cb.visible[1] += 1.0f;
+        cb.visible[2] -= 1.0f;
+        cb.visible[3] -= 1.0f;
         ModernUpdateBuffer(mModernGrassCb.Get(), &cb, sizeof(cb));
 
         // 1. Top-down map of the ground
@@ -2066,6 +2259,7 @@ void GfxRenderingAPIDX11::ModernOpaqueEnd(const ModernSceneParams& params, const
         cb.params[1] = 4.0f;    // leaf half length
         cb.params[2] = 45.0f;   // crown area per leaf (world units squared)
         cb.params[3] = 1800.0f; // farthest leaf
+        LightTint(params, cb.tint);
         ModernUpdateBuffer(mModernLeafCb.Get(), &cb, sizeof(cb));
 
         mContext->OMSetRenderTargets(1, fb.render_target_view.GetAddressOf(), fb.depth_stencil_view.Get());
@@ -2161,8 +2355,8 @@ uint8_t GfxRenderingAPIDX11::ModernTextureClass(uint32_t textureId) {
     return textureId < mTextures.size() ? mTextures[textureId].modern_class : 0;
 }
 
-void GfxRenderingAPIDX11::ModernBeginWorld(const ModernSceneParams& params, const float* casters,
-                                           size_t numCasters) {
+void GfxRenderingAPIDX11::ModernBeginWorld(const ModernSceneParams& params, const float* casters, size_t numCasters,
+                                           const ModernCutouts& cutouts) {
     if (!ModernInit()) {
         return;
     }
@@ -2179,7 +2373,8 @@ void GfxRenderingAPIDX11::ModernBeginWorld(const ModernSceneParams& params, cons
     float L[3] = { params.sunDir[0], params.sunDir[1], params.sunDir[2] };
     Normalize3(L);
     const int quality = std::clamp((int)std::lround(params.extra[0]), 0, 2);
-    const bool shadows = quality > 0 && numCasters > 0 && L[1] > 0.08f && params.sunColor[3] > 0.0f;
+    const bool shadows =
+        quality > 0 && numCasters + cutouts.numVertices > 0 && L[1] > 0.08f && params.sunColor[3] > 0.0f;
 
     ID3D11ShaderResourceView* nullSrv = nullptr;
     mContext->PSSetShaderResources(6, 1, &nullSrv);
@@ -2248,6 +2443,10 @@ void GfxRenderingAPIDX11::ModernBeginWorld(const ModernSceneParams& params, cons
             SetRow(render[c].rows[1], u, 1.0f / R, -cy / R);
             SetRow(render[c].rows[2], f, 0.5f / depthRange, -cz * 0.5f / depthRange + 0.5f);
             render[c].rows[3][3] = 1.0f;
+            render[c].wind[0] = params.wind[0];
+            render[c].wind[1] = params.foliage[1];
+            render[c].wind[2] = params.wind[1];
+            render[c].wind[3] = cb.eye[3];
             // Same mapping to the atlas: u in [0.5c, 0.5c + 0.5], v top-down
             SetRow(cb.shadowRow[c * 3 + 0], r, 0.25f / R, -cx * 0.25f / R + 0.25f + 0.5f * c);
             SetRow(cb.shadowRow[c * 3 + 1], u, -0.5f / R, cy * 0.5f / R + 0.5f);
@@ -2256,7 +2455,7 @@ void GfxRenderingAPIDX11::ModernBeginWorld(const ModernSceneParams& params, cons
         }
 
         const size_t vertices = numCasters * 3;
-        if (vertices > mModernShadowVbVertices) {
+        if (mModernShadowVb == nullptr || vertices > mModernShadowVbVertices) {
             mModernShadowVb.Reset();
             const size_t capacity = std::max<size_t>(vertices + vertices / 2, 65536);
             D3D11_BUFFER_DESC vb = {};
@@ -2287,6 +2486,45 @@ void GfxRenderingAPIDX11::ModernBeginWorld(const ModernSceneParams& params, cons
             mContext->RSSetViewports(1, &vp);
             ModernUpdateBuffer(mModernShadowCb.Get(), &render[c], sizeof(ModernShadowCB));
             mContext->Draw((UINT)vertices, 0);
+        }
+
+        if (cutouts.numVertices > 0) {
+            if (cutouts.numVertices > mModernCutoutVbVertices) {
+                mModernCutoutVb.Reset();
+                const size_t capacity = std::max<size_t>(cutouts.numVertices + cutouts.numVertices / 2, 16384);
+                D3D11_BUFFER_DESC vb = {};
+                vb.Usage = D3D11_USAGE_DYNAMIC;
+                vb.ByteWidth = (UINT)(capacity * 8 * sizeof(float));
+                vb.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+                vb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+                ThrowIfFailed(mDevice->CreateBuffer(&vb, nullptr, mModernCutoutVb.GetAddressOf()));
+                mModernCutoutVbVertices = capacity;
+            }
+            ModernUpdateBuffer(mModernCutoutVb.Get(), cutouts.vertices, cutouts.numVertices * 8 * sizeof(float));
+            const UINT cutoutStride = 8 * sizeof(float);
+            mContext->IASetVertexBuffers(0, 1, mModernCutoutVb.GetAddressOf(), &cutoutStride, &offset);
+            mContext->IASetInputLayout(mModernCutoutLayout.Get());
+            mContext->VSSetShader(mModernCutoutVs.Get(), nullptr, 0);
+            mContext->PSSetShader(mModernCutoutPs.Get(), nullptr, 0);
+            for (int c = 0; c < 2; c++) {
+                D3D11_VIEWPORT vp = { (float)(c * size), 0.0f, (float)size, (float)size, 0.0f, 1.0f };
+                mContext->RSSetViewports(1, &vp);
+                ModernUpdateBuffer(mModernShadowCb.Get(), &render[c], sizeof(ModernShadowCB));
+                UINT first = 0;
+                for (size_t b = 0; b < cutouts.numBatches; b++) {
+                    const ModernCutoutBatch& batch = cutouts.batches[b];
+                    // The list is one frame old: its texture may be gone
+                    if (batch.textureId < mTextures.size() && mTextures[batch.textureId].resource_view != nullptr) {
+                        const TextureData& texture = mTextures[batch.textureId];
+                        ID3D11SamplerState* sampler =
+                            texture.sampler_state != nullptr ? texture.sampler_state.Get() : mModernLinearClamp.Get();
+                        mContext->PSSetShaderResources(0, 1, texture.resource_view.GetAddressOf());
+                        mContext->PSSetSamplers(0, 1, &sampler);
+                        mContext->Draw(batch.numVertices, first);
+                    }
+                    first += batch.numVertices;
+                }
+            }
         }
         ModernRestoreTarget();
 
@@ -2394,8 +2632,8 @@ void GfxRenderingAPIDX11::ModernEndWorld(const ModernSceneParams& params, const 
     const uint32_t aoHeight = (height + 1) / 2;
     cb.ao[0] = doAo ? aoStrength : 0.0f;
     cb.ao[1] = std::max(params.extra[2], 1.0f);
-    cb.ao[2] = std::max(params.extra[3], 100.0f) * 0.5f;
-    cb.ao[3] = std::max(params.extra[3], 100.0f);
+    cb.ao[2] = std::max(params.extra[3], 1.0f) * 0.5f;
+    cb.ao[3] = std::max(params.extra[3], 1.0f);
     cb.bloom[0] = params.sunDir[3] < 0.5f ? 0.62f : 0.75f;
     cb.bloom[1] = 0.25f;
     cb.bloom[2] = bloomIntensity;

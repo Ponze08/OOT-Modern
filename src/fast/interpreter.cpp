@@ -93,7 +93,7 @@ static uint32_t sQaModernTris[7] = {};
 static uint32_t sQaNoDepthModeL = 0;
 static uint32_t sQaNoDepthGeometry = 0;
 static uint32_t sQaFrames = 0;
-enum ModernUpscaleMode { UPSCALE_OFF, UPSCALE_TITLE, UPSCALE_ROOM };
+enum ModernUpscaleMode { UPSCALE_OFF, UPSCALE_TITLE, UPSCALE_ROOM, UPSCALE_ICON };
 static int sModernUiUpscale = UPSCALE_OFF;
 
 namespace {
@@ -564,7 +564,8 @@ extern "C" bool gfx_modern_upscale_picture(const uint8_t* rgba, uint32_t width, 
         return false;
     }
     std::vector<uint8_t> big;
-    Fast::UiUpscale(rgba, (int)width, (int)height, Fast::UPSCALE_TITLE, big);
+    // Not as a title picture: that one makes the half-transparent rim of an icon solid, a black outline in steps
+    Fast::UiUpscale(rgba, (int)width, (int)height, Fast::UPSCALE_ICON, big);
     std::copy(big.begin(), big.end(), out);
     return true;
 }
@@ -1036,6 +1037,7 @@ void Interpreter::TextureCacheClear() {
     mTextureCache.map.clear();
     mTextureCache.lru.clear();
     mResolvedResourceCache.clear();
+    sPanoramas.clear(); // keyed by address like the textures above
     // Pre-allocate buckets so the map never rehashes during normal operation.
     // Rehashing invalidates all iterators, including those stored in LRU entries.
     mTextureCache.map.reserve(TEXTURE_CACHE_MAX_SIZE);
@@ -2389,6 +2391,36 @@ void Interpreter::GfxSpModifyVertex(uint16_t vtx_idx, uint8_t where, uint32_t va
     v->v = t;
 }
 
+// The texture (0 or 1) that gives a combiner its alpha, -1 when none does. Many rock walls are drawn in the cut-out
+// mode with their alpha fixed to 1: they have no holes, whatever the alpha of their texture says.
+static int AlphaTexture(uint64_t combine, bool twoCycles) {
+    int texture = -1;
+    for (int cycle = 0; cycle < (twoCycles ? 2 : 1); cycle++) {
+        // (a - b) * c + d
+        const uint32_t mode = (uint32_t)(combine >> (cycle == 0 ? 16 : 44));
+        const uint32_t a = mode & 7, b = (mode >> 3) & 7, c = (mode >> 6) & 7, d = (mode >> 9) & 7;
+        const int first = texture;
+        // The second cycle sees the two textures swapped; with a single cycle both names mean the first one
+        auto source = [cycle, twoCycles, first](uint32_t v) {
+            if (v == G_ACMUX_TEXEL0) {
+                return cycle;
+            }
+            if (v == G_ACMUX_TEXEL1) {
+                return twoCycles ? 1 - cycle : 0;
+            }
+            return cycle == 1 && v == G_ACMUX_COMBINED ? first : -1;
+        };
+        texture = source(d);
+        if (texture < 0 && a != b && c != G_ACMUX_0) {
+            texture = std::max(source(a), source(b));
+            if (texture < 0 && (c == G_ACMUX_TEXEL0 || c == G_ACMUX_TEXEL1)) {
+                texture = source(c);
+            }
+        }
+    }
+    return texture;
+}
+
 void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bool is_rect) {
     struct LoadedVertex* v1 = &mRsp->loaded_vertices[vtx1_idx];
     struct LoadedVertex* v2 = &mRsp->loaded_vertices[vtx2_idx];
@@ -2399,7 +2431,8 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
 
     // Modern renderer: opaque, depth-writing world triangles cast sun shadows, including those outside the view.
     // Indoors only characters and objects (geometry the game lights) cast: the room's own shell would put the whole
-    // room in the shadow of its ceiling and walls.
+    // room in the shadow of its ceiling and walls. Surfaces with holes need their texture, so they are added below.
+    int cutoutTexture = -1;
     if (mModernWorld && !is_rect && !mFbActive &&
         (mModernParams.sunDir[3] > 0.5f || (mRsp->geometry_mode & G_LIGHTING) != 0)) {
         const uint32_t ol = mRdp->other_mode_l;
@@ -2407,9 +2440,14 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
                                 (ol & Z_UPD) == Z_UPD && (ol & ZMODE_DEC) != ZMODE_DEC && (ol & G_ZS_PRIM) == 0;
         const bool blended = ((ol & (3 << 20)) == (G_BL_CLR_MEM << 20) && (ol & (3 << 16)) == (G_BL_1MA << 16)) ||
                              ((ol & (3 << 22)) == (G_BL_CLR_MEM << 22) && (ol & (3 << 18)) == (G_BL_1MA << 18));
-        const bool cutout = (ol & CVG_X_ALPHA) == CVG_X_ALPHA;
+        const int alphaTexture =
+            AlphaTexture(mRdp->combine_mode, (mRdp->other_mode_h & (3U << G_MDSFT_CYCLETYPE)) == G_CYC_2CYCLE);
+        const bool cutout = (ol & CVG_X_ALPHA) == CVG_X_ALPHA && alphaTexture >= 0;
         const bool perspective =
             mRsp->P_matrix[0][3] != 0.0f || mRsp->P_matrix[1][3] != 0.0f || mRsp->P_matrix[2][3] != 0.0f;
+        if ((cutout || blended) && perspective && (ol & ZMODE_DEC) != ZMODE_DEC) {
+            cutoutTexture = alphaTexture;
+        }
         if (depthWrite && !blended && !cutout && perspective) {
             for (int i = 0; i < 3; i++) {
                 mModernCasters.push_back(v_arr[i]->wx);
@@ -2419,8 +2457,9 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         }
     }
 
-    if (v1->clip_rej & v2->clip_rej & v3->clip_rej) {
-        // The whole triangle lies outside the visible area
+    // The whole triangle lies outside the visible area. The shadow of a surface with holes may still be visible
+    bool hidden = (v1->clip_rej & v2->clip_rej & v3->clip_rej) != 0;
+    if (hidden && cutoutTexture < 0) {
         return;
     }
 
@@ -2428,7 +2467,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     const uint32_t cull_front = get_attr(CULL_FRONT);
     const uint32_t cull_back = get_attr(CULL_BACK);
 
-    if ((mRsp->geometry_mode & cull_both) != 0) {
+    if (!hidden && (mRsp->geometry_mode & cull_both) != 0) {
         float dx1 = v1->x / (v1->w) - v2->x / (v2->w);
         float dy1 = v1->y / (v1->w) - v2->y / (v2->w);
         float dx2 = v3->x / (v3->w) - v2->x / (v2->w);
@@ -2451,14 +2490,17 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
 
         if (cull_type == cull_front) {
             if (cross <= 0) {
-                return;
+                hidden = true;
             }
         } else if (cull_type == cull_back) {
             if (cross >= 0) {
-                return;
+                hidden = true;
             }
         } else if (cull_type == cull_both) {
             // Why is this even an option?
+            hidden = true;
+        }
+        if (hidden && cutoutTexture < 0) {
             return;
         }
     }
@@ -2470,20 +2512,20 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     bool depth_test = (zbuffer_enabled || prim_depth_enabled) && (mRdp->other_mode_l & Z_CMP) == Z_CMP;
     bool depth_mask = (mRdp->other_mode_l & Z_UPD) == Z_UPD;
     uint8_t depth_test_and_mask = (depth_test ? 1 : 0) | (depth_mask ? 2 : 0);
-    if (depth_test_and_mask != mRenderingState.depth_test_and_mask) {
+    if (!hidden && depth_test_and_mask != mRenderingState.depth_test_and_mask) {
         Flush();
         mRapi->SetDepthTestAndMask(depth_test, depth_mask);
         mRenderingState.depth_test_and_mask = depth_test_and_mask;
     }
 
     bool zmode_decal = (mRdp->other_mode_l & ZMODE_DEC) == ZMODE_DEC;
-    if (zmode_decal != mRenderingState.decal_mode) {
+    if (!hidden && zmode_decal != mRenderingState.decal_mode) {
         Flush();
         mRapi->SetZmodeDecal(zmode_decal);
         mRenderingState.decal_mode = zmode_decal;
     }
 
-    if (mRdp->viewport_or_scissor_changed) {
+    if (!hidden && mRdp->viewport_or_scissor_changed) {
         if (memcmp(&mRdp->viewport, &mRenderingState.viewport, sizeof(mRdp->viewport)) != 0) {
             Flush();
             mRapi->SetViewport(mRdp->viewport.x, mRdp->viewport.y, mRdp->viewport.width, mRdp->viewport.height);
@@ -2561,6 +2603,9 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     // Modern renderer: perspective, depth-tested world geometry gets per-pixel lighting and casts sun shadows
     const bool modern = mModernWorld && depth_test && !is_rect && !invisible && !use_prim_depth && !mFbActive &&
                         (mRsp->P_matrix[0][3] != 0.0f || mRsp->P_matrix[1][3] != 0.0f || mRsp->P_matrix[2][3] != 0.0f);
+    if (hidden && !modern) {
+        return;
+    }
     if (sQaModernReasons && mModernWorld) {
         const bool persp =
             mRsp->P_matrix[0][3] != 0.0f || mRsp->P_matrix[1][3] != 0.0f || mRsp->P_matrix[2][3] != 0.0f;
@@ -2728,6 +2773,129 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         }
     }
 
+    // Position of a vertex on texture t, in texels
+    auto textureCoordinates = [&](const LoadedVertex* vertex, int t, float& u, float& v) {
+        u = vertex->u / 32.0f;
+        v = vertex->v / 32.0f;
+
+        uint32_t uv_tile = effective_tile[t];
+        int shifts = mRdp->texture_tile[uv_tile].shifts;
+        int shiftt = mRdp->texture_tile[uv_tile].shiftt;
+        if (shifts != 0) {
+            if (shifts <= 10) {
+                u /= 1 << shifts;
+            } else {
+                u *= 1 << (16 - shifts);
+            }
+        }
+        if (shiftt != 0) {
+            if (shiftt <= 10) {
+                v /= 1 << shiftt;
+            } else {
+                v *= 1 << (16 - shiftt);
+            }
+        }
+
+        u -= mRdp->texture_tile[uv_tile].uls / 4.0f;
+        v -= mRdp->texture_tile[uv_tile].ult / 4.0f;
+
+        if ((mRdp->other_mode_h & (3U << G_MDSFT_TEXTFILT)) != G_TF_POINT) {
+            // Linear filter adds 0.5f to the coordinates
+            if (!is_rect) {
+                u += 0.5f;
+                v += 0.5f;
+            }
+        }
+    };
+
+    // Characters and objects are drawn with a scaled-down model matrix (actor scale, typically 0.01); rooms and
+    // scenery use world units
+    bool modernActor = false;
+    // Puffs of dust and smoke, splashes, explosions: flat pictures turned towards the camera, of any size. Rooms are
+    // drawn with the identity, which may happen to face the camera too
+    bool billboard = false;
+    if (modern) {
+        const float(*mv)[4] = mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1];
+        const float(*vp)[4] = mRsp->P_matrix;
+        modernActor = mv[0][0] * mv[0][0] + mv[0][1] * mv[0][1] + mv[0][2] * mv[0][2] < 0.25f;
+        const float along = mv[2][0] * vp[0][3] + mv[2][1] * vp[1][3] + mv[2][2] * vp[2][3];
+        const float axis = mv[2][0] * mv[2][0] + mv[2][1] * mv[2][1] + mv[2][2] * mv[2][2];
+        const float view = vp[0][3] * vp[0][3] + vp[1][3] * vp[1][3] + vp[2][3] * vp[2][3];
+        billboard = (mv[0][0] != 1.0f || mv[1][1] != 1.0f) && along * along > 0.998f * axis * view;
+    }
+
+    // Flames, fairies, sparkles, magic and smoke: see-through things that the game itself does not light. They keep
+    // their own colour, and they are neither leaves, however green they are, nor something that casts a shadow
+    bool ownLight = use_alpha && !texture_edge && !depth_mask &&
+                    (billboard || (modernActor && (mRsp->geometry_mode & G_LIGHTING) == 0));
+
+    // Foliage: see-through textures that end up green (their own colour, or a grey texture tinted green by the
+    // primitive, environment or vertex colours) are leaves: they sway and grow 3D leaves.
+    // 1: certainly leaves (green texture or grey tinted green); 3: probably (grey tinted blue-green, or olive texture):
+    // the shaders confirm it from the colour actually drawn
+    // Gems, bottles and metal are neither: their texture is a reflection, or they are blended parts of an object
+    const bool gem = (mRsp->geometry_mode & G_TEXTURE_GEN) != 0 || (modernActor && !texture_edge && !alpha_threshold);
+    float leaves = 0.0f;
+    if (modern && !ownLight && !gem && (use_alpha || alpha_threshold) && comb->usedTextures[0] &&
+        mRenderingState.mTextures[0] != nullptr && AlphaTexture(mRdp->combine_mode, use_2cyc) >= 0) {
+        const uint8_t textureClass = mRapi->ModernTextureClass(mRenderingState.mTextures[0]->second.texture_id);
+        const bool shaded = (mRsp->geometry_mode & G_LIGHTING) == 0; // vertex colours painted by hand, not normals
+        auto isGreen = [](const RGBA& c) { return c.g > c.r * 1.05f && c.g > c.b * 1.1f && c.g > 24; };
+        // The blue-green of pines counts too, but a grey texture that nothing tints is rock, not leaves
+        auto isGreenish = [](const RGBA& c) { return c.g > c.r * 1.05f && c.g >= c.b * 0.9f && c.g > 12; };
+        RGBA shadeAvg = { (uint8_t)((v1->color.r + v2->color.r + v3->color.r) / 3),
+                          (uint8_t)((v1->color.g + v2->color.g + v3->color.g) / 3),
+                          (uint8_t)((v1->color.b + v2->color.b + v3->color.b) / 3), 255 };
+        const bool greenTint =
+            isGreen(mRdp->prim_color) || isGreen(mRdp->env_color) || (shaded && isGreen(shadeAvg));
+        const bool greenishTint =
+            isGreenish(mRdp->prim_color) || isGreenish(mRdp->env_color) ||
+            (shaded && (isGreenish(v1->color) || isGreenish(v2->color) || isGreenish(v3->color)));
+        // Flat-on-the-ground cut-outs (path edges, decals) are never leaves
+        const float e1[3] = { v2->wx - v1->wx, v2->wy - v1->wy, v2->wz - v1->wz };
+        const float e2[3] = { v3->wx - v1->wx, v3->wy - v1->wy, v3->wz - v1->wz };
+        const float fn[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2],
+                              e1[0] * e2[1] - e1[1] * e2[0] };
+        const float fnLen = sqrtf(fn[0] * fn[0] + fn[1] * fn[1] + fn[2] * fn[2]);
+        const bool floorLike = fnLen > 0.0f && fabsf(fn[1]) > 0.92f * fnLen;
+        if ((textureClass & 1) && !floorLike) {
+            if ((textureClass & 2) || ((textureClass & 4) && greenTint)) {
+                leaves = 1.0f;
+            } else if ((textureClass & 8) || ((textureClass & 4) && greenishTint)) {
+                leaves = 3.0f;
+            }
+        }
+    }
+
+    // The holes of the surface show in its shadow. Of the blended surfaces only leaves cast: the others are water,
+    // glass, light and smoke
+    if (modern && cutoutTexture >= 0 && comb->usedTextures[cutoutTexture] &&
+        mRenderingState.mTextures[cutoutTexture] != nullptr &&
+        ((depth_mask && (texture_edge || alpha_threshold)) || leaves > 0.0f)) {
+        const int t = cutoutTexture;
+        const uint32_t textureId = mRenderingState.mTextures[t]->second.texture_id;
+        if (mModernCutoutBatches.empty() || mModernCutoutBatches.back().textureId != textureId) {
+            mModernCutoutBatches.push_back({ textureId, 0 });
+        }
+        mModernCutoutBatches.back().numVertices += 3;
+        for (LoadedVertex* vertex : v_arr) {
+            float u, v;
+            textureCoordinates(vertex, t, u, v);
+            const float data[8] = { vertex->wx,
+                                    vertex->wy,
+                                    vertex->wz,
+                                    u / tex_width[t],
+                                    v / tex_height[t],
+                                    (tm & (1 << 2 * t)) ? (tex_width2[t] - 0.5f) / tex_width[t] : 0.0f,
+                                    (tm & (1 << (2 * t + 1))) ? (tex_height2[t] - 0.5f) / tex_height[t] : 0.0f,
+                                    leaves == 1.0f ? 1.0f : 0.0f };
+            mModernCutouts.insert(mModernCutouts.end(), data, data + 8);
+        }
+    }
+    if (hidden) {
+        return;
+    }
+
     struct ShaderProgram* prg = comb->prg[tm];
     if (prg == NULL) {
         comb->prg[tm] = prg =
@@ -2762,41 +2930,25 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         mRapi->ModernSetView(mModernParams, mModernView);
     }
 
-    // Characters and objects are drawn with a scaled-down model matrix (actor scale, typically 0.01); rooms and
-    // scenery use world units
-    bool modernActor = false;
-    if (modern) {
-        const float(*mv)[4] = mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1];
-        modernActor = mv[0][0] * mv[0][0] + mv[0][1] * mv[0][1] + mv[0][2] * mv[0][2] < 0.25f;
+    // A sky painted on a dome is not a surface either
+    if (modern && !modernActor && comb->usedTextures[0] && mRenderingState.mTextures[0] != nullptr) {
+        ownLight |= (mRapi->ModernTextureClass(mRenderingState.mTextures[0]->second.texture_id) & 16) != 0;
     }
 
-    // Foliage: see-through textures that end up green (their own colour, or a grey texture tinted green by the
-    // primitive, environment or vertex colours) are leaves: they sway, cast shadows and grow 3D leaves
-    float modernMaterial = 0.0f;
-    const uint8_t textureClass = (modern && comb->usedTextures[0] && mRenderingState.mTextures[0] != nullptr)
-                                     ? mRapi->ModernTextureClass(mRenderingState.mTextures[0]->second.texture_id)
-                                     : 0;
-    auto isGreen = [](const RGBA& c) { return c.g > c.r * 1.05f && c.g > c.b * 1.1f && c.g > 24; };
-    RGBA shadeAvg = { (uint8_t)((v1->color.r + v2->color.r + v3->color.r) / 3),
-                      (uint8_t)((v1->color.g + v2->color.g + v3->color.g) / 3),
-                      (uint8_t)((v1->color.b + v2->color.b + v3->color.b) / 3), 255 };
-    const bool greenTint = isGreen(mRdp->prim_color) || isGreen(mRdp->env_color) ||
-                           ((mRsp->geometry_mode & G_LIGHTING) == 0 && isGreen(shadeAvg));
-    // Flat-on-the-ground cut-outs (path edges, decals) are never leaves
-    const float e1[3] = { v2->wx - v1->wx, v2->wy - v1->wy, v2->wz - v1->wz };
-    const float e2[3] = { v3->wx - v1->wx, v3->wy - v1->wy, v3->wz - v1->wz };
-    const float fn[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
-    const float fnLen = sqrtf(fn[0] * fn[0] + fn[1] * fn[1] + fn[2] * fn[2]);
-    const bool floorLike = fnLen > 0.0f && fabsf(fn[1]) > 0.92f * fnLen;
-    if (modern && (use_alpha || alpha_threshold) && (textureClass & 1) && !floorLike &&
-        (textureClass & (2 | 4 | 8))) {
-        // 1: certainly leaves (green texture or grey tinted green); 3: probably (grey or olive texture): the
-        // shaders confirm it from the colour actually drawn
-        modernMaterial = ((textureClass & 2) || ((textureClass & 4) && greenTint)) ? 1.0f : 3.0f;
-        for (int i = 0; i < 3; i++) {
-            const float p[3] = { v_arr[i]->wx, v_arr[i]->wy, v_arr[i]->wz };
+    // Blended scenery with a moving texture: falling water, foam, streams
+    bool flows = false;
+    if (modern && !modernActor && use_alpha && !texture_edge && !alpha_threshold) {
+        for (int t = 0; t < 2; t++) {
+            flows |= comb->usedTextures[t] && mRdp->texture_tile[mRdp->first_tile_index + t].scrolls;
+        }
+    }
+
+    float modernMaterial = ownLight ? 7.0f : flows ? 5.0f : 0.0f;
+    if (leaves > 0.0f && !flows) {
+        modernMaterial = leaves;
+        for (LoadedVertex* vertex : v_arr) {
+            const float p[3] = { vertex->wx, vertex->wy, vertex->wz };
             mModernFoliage.insert(mModernFoliage.end(), p, p + 3);
-            mModernCasters.insert(mModernCasters.end(), p, p + 3);
         }
     }
 
@@ -2815,37 +2967,8 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
             if (!usedTextures[t]) {
                 continue;
             }
-            float u = v_arr[i]->u / 32.0f;
-            float v = v_arr[i]->v / 32.0f;
-
-            uint32_t uv_tile = effective_tile[t];
-            int shifts = mRdp->texture_tile[uv_tile].shifts;
-            int shiftt = mRdp->texture_tile[uv_tile].shiftt;
-            if (shifts != 0) {
-                if (shifts <= 10) {
-                    u /= 1 << shifts;
-                } else {
-                    u *= 1 << (16 - shifts);
-                }
-            }
-            if (shiftt != 0) {
-                if (shiftt <= 10) {
-                    v /= 1 << shiftt;
-                } else {
-                    v *= 1 << (16 - shiftt);
-                }
-            }
-
-            u -= mRdp->texture_tile[uv_tile].uls / 4.0f;
-            v -= mRdp->texture_tile[uv_tile].ult / 4.0f;
-
-            if ((mRdp->other_mode_h & (3U << G_MDSFT_TEXTFILT)) != G_TF_POINT) {
-                // Linear filter adds 0.5f to the coordinates
-                if (!is_rect) {
-                    u += 0.5f;
-                    v += 0.5f;
-                }
-            }
+            float u, v;
+            textureCoordinates(v_arr[i], t, u, v);
 
             mBufVbo[mBufVboLen++] = u / tex_width[t];
             mBufVbo[mBufVboLen++] = v / tex_height[t];
@@ -2980,7 +3103,9 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
             mBufVbo[mBufVboLen++] = v_arr[i]->nx;
             mBufVbo[mBufVboLen++] = v_arr[i]->ny;
             mBufVbo[mBufVboLen++] = v_arr[i]->nz;
-            // 0 = other, 1 = leaves, 3 = probably leaves; +16 = character or object (scaled-down model)
+            // 0 = other, 1 = leaves, 3 = probably leaves, 5 = falling water, 7 = has its own light (flames, halos,
+            // painted sky); +16 = character or object (scaled-down
+            // model)
             mBufVbo[mBufVboLen++] = modernMaterial + (modernActor ? 16.0f : 0.0f);
         }
 
@@ -3224,6 +3349,7 @@ void Interpreter::GfxDpSetTileSize(uint8_t tile, uint16_t uls, uint16_t ult, uin
     mRdp->texture_tile[tile].ult = ult;
     mRdp->texture_tile[tile].lrs = lrs;
     mRdp->texture_tile[tile].lrt = lrt;
+    mRdp->texture_tile[tile].scrolls = false;
     mRdp->textures_changed[0] = true;
     mRdp->textures_changed[1] = true;
 }
@@ -5065,6 +5191,7 @@ bool gfx_set_tile_size_interp_handler_rdp(F3DGfx** cmd0) {
         ++(*cmd0);
         memcpy(&gfx->mRdp->texture_tile[tile].lrs, &(*cmd0)->words.w0, sizeof(float));
         memcpy(&gfx->mRdp->texture_tile[tile].lrt, &(*cmd0)->words.w1, sizeof(float));
+        gfx->mRdp->texture_tile[tile].scrolls = true;
     } else {
         ++(*cmd0);
         ++(*cmd0);
@@ -5090,6 +5217,7 @@ bool gfx_set_tile_size_lerp_handler_rdp(F3DGfx** cmd0) {
     gfx->mRdp->texture_tile[tile].ult = coords[1] + t * (coords[5] - coords[1]);
     gfx->mRdp->texture_tile[tile].lrs = coords[2] + t * (coords[6] - coords[2]);
     gfx->mRdp->texture_tile[tile].lrt = coords[3] + t * (coords[7] - coords[3]);
+    gfx->mRdp->texture_tile[tile].scrolls = coords[0] != coords[4] || coords[1] != coords[5];
     gfx->mRdp->textures_changed[0] = true;
     gfx->mRdp->textures_changed[1] = true;
 
@@ -5730,7 +5858,13 @@ void Interpreter::ModernWorldBegin(const ModernSceneParams* params) {
     mModernCasters.clear();
     std::swap(mModernFoliage, mModernFoliagePrev);
     mModernFoliage.clear();
-    mRapi->ModernBeginWorld(mModernParams, mModernCastersPrev.data(), mModernCastersPrev.size() / 9);
+    std::swap(mModernCutouts, mModernCutoutsPrev);
+    mModernCutouts.clear();
+    std::swap(mModernCutoutBatches, mModernCutoutBatchesPrev);
+    mModernCutoutBatches.clear();
+    const ModernCutouts cutouts = { mModernCutoutsPrev.data(), mModernCutoutsPrev.size() / 8,
+                                    mModernCutoutBatchesPrev.data(), mModernCutoutBatchesPrev.size() };
+    mRapi->ModernBeginWorld(mModernParams, mModernCastersPrev.data(), mModernCastersPrev.size() / 9, cutouts);
     ModernInvalidateState();
 }
 

@@ -47,7 +47,7 @@ float4 grayscale : GRAYSCALE;
     @end
 @end
 @if(o_modern)
-    float3 worldPos : MODERNPOS;
+    float3 worldPos : MODERNPOS; // from the camera: small numbers, whose differences between pixels stay exact
     @{update_floats(3)}
     float4 worldNormal : MODERNNRM;
     @{update_floats(4)}
@@ -194,37 +194,78 @@ cbuffer ModernViewCB : register(b4) {
     float4 mv_wind;       // x, z: wind direction; y: sway in world units; w: time
 }
 
-float ModernHash(float2 p) {
-    p = frac(p * float2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return frac(p.x * p.y);
+// Direction of the slope at a lattice point; integer hash: the same quality however large the coordinates get
+float2 ModernGradient(int2 cell) {
+    uint h = uint(cell.x) * 73856093u ^ uint(cell.y) * 19349663u;
+    h = (h ^ (h >> 15)) * 0x2c1b3c6du;
+    h = (h ^ (h >> 12)) * 0x297a2d39u;
+    h ^= h >> 15;
+    float a = (h & 0xFFFFu) * (6.2831853 / 65536.0);
+    return float2(cos(a), sin(a));
 }
 
-float ModernNoise(float2 p) {
+// Smooth noise. x: value, about -0.7 to 0.7; yz: its slope
+float3 ModernNoise(float2 p) {
     float2 i = floor(p);
-    float2 f = frac(p);
-    float2 u = f * f * (3.0 - 2.0 * f);
-    return lerp(lerp(ModernHash(i), ModernHash(i + float2(1.0, 0.0)), u.x),
-                lerp(ModernHash(i + float2(0.0, 1.0)), ModernHash(i + float2(1.0, 1.0)), u.x), u.y);
+    float2 f = p - i;
+    int2 cell = int2(i);
+    float2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    float2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    float2 ga = ModernGradient(cell);
+    float2 gb = ModernGradient(cell + int2(1, 0));
+    float2 gc = ModernGradient(cell + int2(0, 1));
+    float2 gd = ModernGradient(cell + int2(1, 1));
+    float va = dot(ga, f);
+    float vb = dot(gb, f - float2(1.0, 0.0));
+    float vc = dot(gc, f - float2(0.0, 1.0));
+    float vd = dot(gd, f - float2(1.0, 1.0));
+    float cross4 = va - vb - vc + vd;
+    float2 slope = ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd) +
+                   du * (u.yx * cross4 + float2(vb, vc) - va);
+    return float3(va + u.x * (vb - va) + u.y * (vc - va) + u.x * u.y * cross4, slope);
 }
 
 Texture2D<float> g_shadowMap : register(t6);
 SamplerComparisonState g_shadowSampler : register(s6);
 
-float ModernPcf(float3 s, float2 texel) {
+// A surface that the light only grazes is many units deeper one shadow texel further: the samples around the point are
+// compared with the plane of the surface (depth per unit of the map along u and v). With the depth of the point alone,
+// walls along the light put themselves in shadow in a fine weave.
+float2 ModernShadowSlope(float3 N, float4 rowU, float4 rowV, float4 rowZ) {
+    float depthScale = length(rowZ.xyz);
+    float facing = -dot(N, rowZ.xyz) / depthScale; // cosine between the surface and the light
+    if (facing <= 0.0) {
+        return float2(0.0, 0.0);
+    }
+    return depthScale / max(facing, 0.06) *
+           float2(dot(N, rowU.xyz) / dot(rowU.xyz, rowU.xyz), dot(N, rowV.xyz) / dot(rowV.xyz, rowV.xyz));
+}
+
+float ModernPcf(float3 s, float2 texel, float2 slope) {
     float sum = 0.0;
     [unroll] for (int y = -1; y <= 1; y++) {
         [unroll] for (int x = -1; x <= 1; x++) {
-            sum += g_shadowMap.SampleCmpLevelZero(g_shadowSampler, s.xy + float2(x, y) * texel, s.z);
+            float2 d = float2(x, y) * texel;
+            sum += g_shadowMap.SampleCmpLevelZero(g_shadowSampler, s.xy + d, s.z + dot(d, slope));
         }
     }
     return sum / 9.0;
 }
 
-float ModernShadow(float3 P, float3 faceN) {
+// thin: 1 for tree leaves and falling water, which pass on the light that reaches their other side, and for
+// characters (ModernActorShadow)
+float ModernShadow(float3 P, float3 faceN, float thin) {
     if (m_shadowParams.x < 0.5) {
         return 1.0;
     }
+    // The side turned away from the light is in the shadow of the surface itself. The map cannot tell (both sides lie
+    // at the same depth) and the normals of the models may say otherwise: hillsides have soft ones that point upwards.
+    float facing = dot(faceN, m_sunDir.xyz);
+    float own = lerp(smoothstep(0.0, 0.12, facing), 1.0, thin);
+    if (own <= 0.0) {
+        return 0.0;
+    }
+    faceN = facing < 0.0 ? -faceN : faceN;
     float2 texel = float2(m_shadowParams.y * 0.5, m_shadowParams.y);
     float4 p0 = float4(P + faceN * m_shadowParams.z, 1.0);
     float3 s0 = float3(dot(m_shadowRow[0], p0), dot(m_shadowRow[1], p0), dot(m_shadowRow[2], p0));
@@ -234,12 +275,22 @@ float ModernShadow(float3 P, float3 faceN) {
     float e1 = max(abs(s1.x * 4.0 - 3.0), abs(s1.y * 2.0 - 1.0));
     float farShadow = 1.0;
     if (e1 < 0.97 && s1.z < 1.0) {
-        farShadow = lerp(ModernPcf(s1, texel), 1.0, smoothstep(0.8, 0.97, e1));
+        float2 slope1 = ModernShadowSlope(faceN, m_shadowRow[3], m_shadowRow[4], m_shadowRow[5]);
+        farShadow = lerp(ModernPcf(s1, texel, slope1), 1.0, smoothstep(0.8, 0.97, e1));
     }
     if (e0 < 0.95 && s0.z < 1.0) {
-        return lerp(ModernPcf(s0, texel), farShadow, smoothstep(0.8, 0.95, e0));
+        float2 slope0 = ModernShadowSlope(faceN, m_shadowRow[0], m_shadowRow[1], m_shadowRow[2]);
+        return lerp(ModernPcf(s0, texel, slope0), farShadow, smoothstep(0.8, 0.95, e0)) * own;
     }
-    return farShadow;
+    return farShadow * own;
+}
+
+// Characters are round shapes made of few flat faces. A face turned just out of the light would fall into the shadow of
+// its neighbours as a whole and draw the triangles on arms and faces: near that limit the point is moved out towards
+// the light, by about what separates the flat face from the lit side, and the smooth normal does the shading.
+float ModernActorShadow(float3 P, float3 faceN, float3 smoothN) {
+    float away = saturate(-dot(faceN, m_sunDir.xyz));
+    return ModernShadow(P + m_sunDir.xyz * (2.0 + 24.0 * away), smoothN, 1.0);
 }
 
 // Translucent horizontal surfaces lying on one of the scene's water boxes are water
@@ -275,7 +326,7 @@ float3 ModernWater(float3 base, inout float alpha, float3 P, float3 V) {
     float F = 0.02 + 0.98 * pow(1.0 - saturate(dot(N, V)), 5.0);
     float3 R = reflect(-V, N);
     float3 sky = lerp(m_skyHorizon.rgb, m_skyZenith.rgb, pow(saturate(R.y), 0.5));
-    float shadow = lerp(1.0, ModernShadow(P, float3(0.0, 1.0, 0.0)), m_sunColor.a);
+    float shadow = lerp(1.0, ModernShadow(P, float3(0.0, 1.0, 0.0), 0.0), m_sunColor.a);
     float rl = saturate(dot(R, m_sunDir.xyz));
     float glint = (pow(rl, 500.0) * 8.0 + pow(rl, 64.0) * 0.35) * shadow;
     float3 deep = base * float3(0.6, 0.8, 0.9);
@@ -288,12 +339,22 @@ float3 ModernWater(float3 base, inout float alpha, float3 P, float3 V) {
 // shadows relative to an average lighting; lit geometry (characters) already has the game's vertex lighting, so
 // only the difference made by shadows and surface relief is applied.
 float3 ModernLight(float3 base, float3 P, float3 N, float3 Nv, float3 faceN, float3 V, bool lit, bool actor,
-                   float foliage) {
+                   float foliage, float thin, float flow) {
     float3 L = m_sunDir.xyz;
     float ndl = dot(N, L);
+    // Relief only tilts a surface: one turned away from the light does not catch it on its bumps
+    float ndlSmooth = dot(Nv, L);
+    ndl = lerp(ndlSmooth, ndl, smoothstep(-0.25, 0.1, ndlSmooth));
+    // and in light that only grazes it the bumps stay gentle, instead of flipping between lit and unlit
+    if (!actor) {
+        float bump = ndl - ndlSmooth;
+        ndl = ndlSmooth + bump / (1.0 + abs(bump) / (0.1 + 0.4 * saturate(ndlSmooth)));
+    }
     // Leaves: softer wrap-around light
     ndl = lerp(ndl, ndl * 0.5 + 0.5, foliage * 0.6);
-    float shadow = lerp(1.0, ModernShadow(P, faceN), m_sunColor.a);
+    // Falling water and foam spread the light that reaches them: no hard shadows across them
+    float inLight = actor ? ModernActorShadow(P, faceN, Nv) : ModernShadow(P, faceN, thin);
+    float shadow = lerp(1.0, inLight, m_sunColor.a * (1.0 - flow * 0.75));
     float3 sky = lerp(m_groundColor.rgb, m_skyColor.rgb, saturate(N.y * 0.5 + 0.5));
     float3 sun = m_sunColor.rgb;
     float3 lightNow = sky + sun * saturate(ndl) * shadow;
@@ -319,12 +380,13 @@ float3 ModernLight(float3 base, float3 P, float3 N, float3 Nv, float3 faceN, flo
     }
     // Very light surfaces (pale sand, snow, marble) keep their texture instead of burning to white
     float baseLuma = dot(base, float3(0.299, 0.587, 0.114));
-    ratio = min(ratio, 1.0 + 0.45 * saturate(1.0 - baseLuma) + 0.05);
+    ratio = min(ratio, 1.0 + 0.5 * saturate((0.9 - baseLuma) * 1.4));
+    ratio = lerp(ratio, float3(1.0, 1.0, 1.0), flow * 0.5);
     float3 c = base * lerp(float3(1.0, 1.0, 1.0), ratio, m_lighting.x);
 
     float3 H = normalize(L + V);
     float spec = pow(saturate(dot(N, H)), 40.0) * saturate(ndl * 3.0) * shadow * (actor ? 0.25 : 1.0) * (1.0 - foliage);
-    float fres = pow(1.0 - saturate(dot(N, V)), 5.0);
+    float fres = pow(1.0 - saturate(actor ? abs(dot(N, V)) : dot(N, V)), 5.0);
     c += sun * spec * m_lighting.z * (0.25 + 0.75 * fres) * (0.4 + dot(base, float3(0.3, 0.4, 0.3)));
     if (actor) {
         c += sky * fres * m_lighting.w * 0.6 * (0.4 + 0.6 * shadow);
@@ -346,9 +408,13 @@ float3 ModernLight(float3 base, float3 P, float3 N, float3 Nv, float3 faceN, flo
         }
     }
     c += pointLight;
+    if (m_debug.x > 6.5) {
+        // QA: surfaces turned to the sun / room light in green, turned away in red
+        return float3(saturate(-ndl), saturate(ndl), 0.0);
+    }
     if (m_debug.x > 3.5) {
         // QA: sun / room light shadow (black = in shadow) over a dimmed scene
-        return base * 0.15 + ModernShadow(P, faceN) * 0.85;
+        return base * 0.15 + inLight * 0.85;
     }
     if (m_debug.x > 2.5) {
         // QA: point light contribution in red over a dimmed scene
@@ -428,20 +494,20 @@ PSInput VSMain(
     @end
 
     @if(o_modern)
-        result.worldPos = worldPos;
+        result.worldPos = worldPos - m_eye.xyz;
         result.worldNormal = worldNormal;
         float material = worldNormal.w > 15.5 ? worldNormal.w - 16.0 : worldNormal.w;
-        if (material > 0.5 && mv_wind.y > 0.0) {
-            // Leaves sway in the wind: the position is recomputed with the pass's view
+        if (material > 0.5 && material < 1.5 && mv_wind.y > 0.0) {
+            // Leaves sway in the wind: the position is recomputed with the pass's view. Not what is only probably
+            // leaves: fences and ladders have holes too
             float t = mv_wind.w;
             float phase = dot(worldPos.xz, float2(0.021, 0.017)) + worldPos.y * 0.013;
             float sway = sin(t * 1.7 + phase) * 0.6 + sin(t * 3.1 + phase * 2.3) * 0.25 + sin(t * 7.0 + phase * 5.0) * 0.15;
-            float amount = material < 1.5 ? 1.0 : 0.45; // gentler when only probably leaves
-            float3 offset = float3(mv_wind.x, sin(t * 2.3 + phase * 1.7) * 0.3, mv_wind.z) * sway * mv_wind.y * amount;
+            float3 offset = float3(mv_wind.x, sin(t * 2.3 + phase * 1.7) * 0.3, mv_wind.z) * sway * mv_wind.y;
             float4 p = float4(worldPos + offset, 1.0);
             result.position = float4(dot(mv_clipRow[0], p), dot(mv_clipRow[1], p), dot(mv_clipRow[2], p),
                                      dot(mv_clipRow[3], p));
-            result.worldPos = p.xyz;
+            result.worldPos = p.xyz - m_eye.xyz;
         }
     @end
 
@@ -593,10 +659,10 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
 
     @if(o_modern)
     {
-        float3 mP = input.worldPos;
-        float3 mDpdx = ddx(mP);
-        float3 mDpdy = ddy(mP);
-        float3 mV = normalize(m_eye.xyz - mP);
+        float3 mP = input.worldPos + m_eye.xyz;
+        float3 mDpdx = ddx(input.worldPos);
+        float3 mDpdy = ddy(input.worldPos);
+        float3 mV = normalize(-input.worldPos);
         float3 mFaceN = cross(mDpdy, mDpdx);
         float mFaceLen = length(mFaceN);
         mFaceN = mFaceLen > 1e-10 ? mFaceN / mFaceLen : mV;
@@ -607,7 +673,15 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
         bool mActor = input.worldNormal.w > 15.5;
         float mMaterial = mActor ? input.worldNormal.w - 16.0 : input.worldNormal.w;
         float3 mNv = mLit ? input.worldNormal.xyz / mVnLen : mFaceN;
-        mNv = (mLit && dot(mNv, mV) < -0.2) ? -mNv : mNv;
+        // Some models have normals turned inside out (the stone blocks of the drawbridge) and some are seen from both
+        // sides: the side is the one of the face, not of the view, or it would change in the middle of a surface.
+        // What points to the other side is mirrored by the face little by little: where few faces make a round shape
+        // the normal can cross every direction inside one triangle, and a sudden turn would draw an edge there.
+        // Characters keep their normals: the game has shaded them with those, and shadows only take that light away
+        float mSide = dot(mNv, mFaceN);
+        mNv = (mLit && !mActor && mSide < 0.0)
+                  ? normalize(mNv - mFaceN * (2.0 * mSide * smoothstep(0.0, 0.7, -mSide)))
+                  : mNv;
         float3 mN = mNv;
         float mFoliage = 0.0;
         float mDetailShade = 1.0;
@@ -633,46 +707,69 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
             float mReliefFade = saturate(1.6 - 0.6 * mTexelsPerPixel);
             float mDhdx = dot(mDhDuv, ddx(mUv)) * mReliefFade;
             float mDhdy = dot(mDhDuv, ddy(mUv)) * mReliefFade;
-            // Fine detail where a texel covers several pixels, stronger on rough (contrasted) textures
+            // Fine grain where a texel covers several pixels, stronger on rough (contrasted) textures: three sizes,
+            // each turned against the rows of the texture and faded out before it gets finer than ~2.5 pixels
             float mMag = saturate((1.0 / mTexelsPerPixel - 2.0) / 5.0);
             float mRough = saturate((abs(mHr - mHl) + abs(mHu - mHd)) * 5.0);
-            // Band-limited: each octave fades to its mean before it gets finer than ~2.5 pixels per cycle
-            float3 mOctFreq = float3(3.0, 7.3, 15.1);
-            float3 mOctBand = saturate(1.0 - (mOctFreq * mTexelsPerPixel - 0.15) / 0.25);
-            float mDetail = lerp(0.5, ModernNoise(mUv * mTs * 3.0), mOctBand.x) * 0.55 +
-                            lerp(0.5, ModernNoise(mUv * mTs * 7.3), mOctBand.y) * 0.3 +
-                            lerp(0.5, ModernNoise(mUv * mTs * 15.1), mOctBand.z) * 0.15;
             float mDetailAmount = mActor ? 0.0 : mMag * (0.45 + 0.55 * mRough);
-            mDhdx += ddx(mDetail) * 0.7 * mDetailAmount;
-            mDhdy += ddy(mDetail) * 0.7 * mDetailAmount;
-            mDetailShade = 1.0 + (mDetail - 0.5) * 0.26 * mDetailAmount;
+            float2 mQ = mUv * mTs;
+            float3 mBand = saturate(1.0 - (float3(3.0, 7.3, 15.1) * mTexelsPerPixel - 0.15) / 0.25);
+            float3 mG1 = ModernNoise(float2(0.8 * mQ.x - 0.6 * mQ.y, 0.6 * mQ.x + 0.8 * mQ.y) * 3.0) * mBand.x;
+            float3 mG2 = ModernNoise(float2(0.28 * mQ.x - 0.96 * mQ.y, 0.96 * mQ.x + 0.28 * mQ.y) * 7.3) * mBand.y;
+            float3 mG3 = ModernNoise(float2(-0.6 * mQ.x - 0.8 * mQ.y, 0.8 * mQ.x - 0.6 * mQ.y) * 15.1) * mBand.z;
+            mDetailShade = 1.0 + (mG1.x * 0.55 + mG2.x * 0.3 + mG3.x * 0.15) * 0.3 * mDetailAmount;
             mDebugDetail = float3(mMag, mRough, mDetailAmount);
+            float2 mGrain = float2(0.8 * mG1.y + 0.6 * mG1.z, -0.6 * mG1.y + 0.8 * mG1.z) * 0.5 +
+                            float2(0.28 * mG2.y + 0.96 * mG2.z, -0.96 * mG2.y + 0.28 * mG2.z) * 0.35 +
+                            float2(-0.6 * mG3.y + 0.8 * mG3.z, -0.8 * mG3.y - 0.6 * mG3.z) * 0.25;
+            // Slopes on the surface: the texture's own relief, limited (small textures would turn into spikes), and
+            // the grain, equally rough whatever the size of the texture on the surface
             float3 mR1 = cross(mDpdy, mN);
             float3 mR2 = cross(mN, mDpdx);
             float mDet = dot(mDpdx, mR1);
-            float3 mGrad = sign(mDet) * (mDhdx * mR1 + mDhdy * mR2);
-            float3 mBumped = abs(mDet) * mN - (mActor ? 0.0 : m_lighting.y) * mGrad;
-            float mBumpedLen = length(mBumped);
-            mN = mBumpedLen > 1e-10 ? mBumped / mBumpedLen : mN;
+            float3 mSlope = (mDhdx * mR1 + mDhdy * mR2) * (m_lighting.y / max(abs(mDet), 1e-8));
+            mSlope /= sqrt(1.0 + dot(mSlope, mSlope) * 2.8);
+            float2 mQdx = ddx(mQ);
+            float2 mQdy = ddy(mQ);
+            float3 mAlongU = mR1 * mQdx.x + mR2 * mQdy.x;
+            float3 mAlongV = mR1 * mQdx.y + mR2 * mQdy.y;
+            mSlope += (mGrain.x * mAlongU / max(length(mAlongU), 1e-10) +
+                       mGrain.y * mAlongV / max(length(mAlongV), 1e-10)) * (mDetailAmount * m_lighting.y * 0.11);
+            mN = normalize(mN - (mActor ? 0.0 : sign(mDet)) * mSlope);
         }
         @end
         // Leaves (see-through green textures): soft rounded lighting and light through the leaves
-        // Green, including the blue-green of pines; greys, rock and wood are not
-        bool mGreen = texel.g > texel.r * 1.05 && texel.g >= texel.b * 0.9;
-        mFoliage = (!mActor && (mMaterial > 0.5 && mMaterial < 1.5 || mMaterial > 2.5 && mGreen)) ? 1.0 : 0.0;
+        // Green, including the blue-green of pines; greys, rock and wood are not, even in the greenish light of the
+        // night (the colour of the light is removed first)
+        float3 mTint = m_skyColor.rgb + m_sunColor.rgb * 0.7;
+        float3 mOwn = texel.rgb / max(mTint / max(max(mTint.r, max(mTint.g, mTint.b)), 0.01), 0.05);
+        bool mGreen = mOwn.g > mOwn.r * 1.07 && mOwn.g >= mOwn.b * 0.9;
+        bool mMaybeLeaves = mMaterial > 2.5 && mMaterial < 3.5;
+        mFoliage = (!mActor && (mMaterial > 0.5 && mMaterial < 1.5 || mMaybeLeaves && mGreen)) ? 1.0 : 0.0;
+        float mFlow = (!mActor && mMaterial > 4.5 && mMaterial < 5.5) ? 1.0 : 0.0;
+        // Flames, fairies, sparkles, magic, smoke and painted skies keep their own colour
+        bool mOwnLight = mMaterial > 6.5;
+        // Moss on rocks and hedges are green too, but grow on something solid
+        float mThin = (mFlow > 0.5 || mFoliage > 0.5 && !mMaybeLeaves) ? 1.0 : 0.0;
         mN = normalize(lerp(mN, normalize(mN + float3(0.0, 0.8, 0.0)), mFoliage * 0.5));
         float mBaseLuma = dot(texel.rgb, float3(0.299, 0.587, 0.114));
-        texel.rgb = ModernLight(texel.rgb * mDetailShade, mP, mN, mNv, mFaceN, mV, mLit, mActor, mFoliage);
-        if (m_debug.x > 5.5) {
+        if (!mOwnLight) {
+            texel.rgb = ModernLight(texel.rgb * mDetailShade, mP, mN, mNv, mFaceN, mV, mLit, mActor, mFoliage, mThin,
+                                    mFlow);
+        }
+        if (m_debug.x > 5.5 && m_debug.x < 6.5) {
             // QA: everything drawn through the modern path, magenta for characters and objects, green for scenery
             texel.rgb = mActor ? float3(1.0, 0.0, 1.0) : float3(0.0, 1.0, 0.2);
         } else if (m_debug.x > 1.5 && m_debug.x < 2.5) {
             // QA: r = magnification, g = roughness, b = detail amount
             texel.rgb = mDebugDetail;
-        } else if (m_debug.x > 0.5) {
-            // QA: leaves pink (orange when only confirmed by colour); rejected candidates cyan
-            texel.rgb = mFoliage > 0.5 ? (mMaterial < 1.5 ? float3(1.0, 0.1, 0.6) : float3(1.0, 0.55, 0.0))
-                        : mMaterial > 2.5 ? float3(0.1, 0.9, 1.0)
+        } else if (m_debug.x > 0.5 && m_debug.x < 6.5) {
+            // QA: leaves pink (orange when only confirmed by colour); rejected candidates cyan; falling water blue;
+            // what has its own light yellow
+            texel.rgb = mOwnLight ? float3(1.0, 1.0, 0.0)
+                        : mFoliage > 0.5 ? (mMaterial < 1.5 ? float3(1.0, 0.1, 0.6) : float3(1.0, 0.55, 0.0))
+                        : mFlow > 0.5 ? float3(0.1, 0.2, 1.0)
+                        : mMaybeLeaves ? float3(0.1, 0.9, 1.0)
                         : texel.rgb;
         }
         @if(o_alpha && !o_texture_edge)

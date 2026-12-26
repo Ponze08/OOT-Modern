@@ -303,6 +303,7 @@ struct RDP {
         uint8_t masks, maskt; // mask exponents from SetTile; 2^mask is the WRAP/MIRROR period
         uint8_t shifts, shiftt;
         float uls, ult, lrs, lrt;
+        bool scrolls;  // moved by the game every frame: water, waterfalls, lava
         uint16_t tmem; // 0-511, in 64-bit word units
         uint32_t line_size_bytes;
         uint8_t palette;
@@ -586,6 +587,11 @@ class Interpreter {
     // World-space triangles (9 floats each) that cast sun shadows; the previous pass's list draws the shadow map
     std::vector<float> mModernCasters;
     std::vector<float> mModernCastersPrev;
+    // The same for surfaces with holes, with their texture (ModernCutouts)
+    std::vector<float> mModernCutouts;
+    std::vector<float> mModernCutoutsPrev;
+    std::vector<ModernCutoutBatch> mModernCutoutBatches;
+    std::vector<ModernCutoutBatch> mModernCutoutBatchesPrev;
     // World-space foliage triangles (leaves) of the current and previous pass
     std::vector<float> mModernFoliage;
     std::vector<float> mModernFoliagePrev;
