@@ -26,6 +26,7 @@ constexpr Rgb kMagic = { 0x58, 0xAE, 0x86 };
 constexpr Rgb kMagicPreview = { 0xF0, 0xD8, 0x50 }; // magic about to be consumed (original: yellow)
 constexpr Rgb kMagicInfinite = { 0x5A, 0x8C, 0xE6 }; // randomizer infinite magic (original: blue)
 constexpr Rgb kWalletFull = { 0x9C, 0xE0, 0x6A };    // full wallet (original: green digits)
+constexpr Rgb kTimeLow = { 0xFF, 0x6E, 0x50 };       // last seconds of a clock (original: red digits)
 constexpr Rgb kOutline = { 0x05, 0x08, 0x0B };
 
 constexpr float kSpaceXs = 4.0f;

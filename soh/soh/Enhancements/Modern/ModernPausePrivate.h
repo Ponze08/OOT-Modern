@@ -43,7 +43,12 @@ float TextWidth(float size, const char* text);
 void Text(ImDrawList* dl, float size, ImVec2 pos, Theme::Rgb color, float alpha, const char* text);
 // Rounded slot; `focused` adds the pulsing accent outline (steady with reduced motion).
 void Tile(ImDrawList* dl, ImVec2 min, ImVec2 max, float u, float alpha, bool focused, double now, bool reducedMotion);
-// Original item icon (ImGuiUtils item textures), optionally greyed out.
+// Original icon of an item, rebuilt at 4x, or the one of a texture pack while the game uses it; null when there is
+// none. Also used by the item buttons of the HUD.
+ImTextureID ItemIconTexture(int32_t itemId);
+// The carrot of the horse, rebuilt at 4x (HUD).
+ImTextureID CarrotTexture();
+// Item icon, optionally greyed out.
 void Icon(ImDrawList* dl, int32_t itemId, ImVec2 center, float size, bool greyed, float alpha);
 // Button disc with a letter, e.g. "A".
 void Glyph(ImDrawList* dl, ImVec2 center, float diameter, const char* label, Theme::Rgb color, float alpha);

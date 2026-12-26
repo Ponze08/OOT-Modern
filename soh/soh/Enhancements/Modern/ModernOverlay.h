@@ -20,6 +20,10 @@ bool ComputeGameImage(Layout::Rect* outImage);
 ImDrawList* Begin(const char* name, const Layout::Rect& image);
 void End();
 
+// Closed outline with rounded joins at its sharp corners (the cleft and the tip of a heart), which ImGui would
+// stretch into spikes.
+void StrokeOutline(ImDrawList* dl, const ImVec2* points, int count, unsigned int color, float thickness);
+
 // Procedural heart (same outline as the Modern HUD) with its top-left corner at (x, y).
 void DrawHeart(ImDrawList* dl, float x, float y, float size, unsigned int fillColor, unsigned int outlineColor,
                float outlineThickness);

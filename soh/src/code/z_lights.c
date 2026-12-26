@@ -7,6 +7,7 @@
 #include "soh/frame_interpolation.h"
 #include "soh/OTRGlobals.h"
 #include "soh/Enhancements/savestate_serialize.h"
+#include "soh/Enhancements/Modern/ModernRender.h"
 
 #define LIGHTS_BUFFER_SIZE 32
 //#define LIGHTS_BUFFER_SIZE 1024 // Kill me
@@ -422,7 +423,14 @@ void Lights_DrawGlow(PlayState* play) {
     POLY_XLU_DISP = func_800947AC(POLY_XLU_DISP++);
     gDPSetAlphaDither(POLY_XLU_DISP++, G_AD_NOISE);
     gDPSetColorDither(POLY_XLU_DISP++, G_CD_MAGICSQ);
-    gSPDisplayList(POLY_XLU_DISP++, gGlowCircleTextureLoadDL);
+    // #region SOH [OOT Modern] a light that fades from its centre instead of a flat disc
+    Gfx* softGlow = ModernRender_SoftGlow(POLY_XLU_DISP);
+    if (softGlow != NULL) {
+        POLY_XLU_DISP = softGlow;
+    } else {
+        gSPDisplayList(POLY_XLU_DISP++, gGlowCircleTextureLoadDL);
+    }
+    // #endregion
 
     while (node != NULL) {
         LightInfo* info;
@@ -437,7 +445,16 @@ void Lights_DrawGlow(PlayState* play) {
             scale = SQ(params->radius) * 0.0000026f;
 
             FrameInterpolation_RecordOpenChild(node, 0);
-            gDPSetPrimColor(POLY_XLU_DISP++, 0, 0, params->color[0], params->color[1], params->color[2], 50);
+            // #region SOH [OOT Modern]
+            if (softGlow != NULL) {
+                u8 color[3];
+
+                ModernRender_LightColor(params->color, color);
+                gDPSetPrimColor(POLY_XLU_DISP++, 0, 0, color[0], color[1], color[2], 130);
+            } else {
+                gDPSetPrimColor(POLY_XLU_DISP++, 0, 0, params->color[0], params->color[1], params->color[2], 50);
+            }
+            // #endregion
             Matrix_Translate(params->x, params->y, params->z, MTXMODE_NEW);
             Matrix_Scale(scale, scale, scale, MTXMODE_APPLY);
             gSPMatrix(POLY_XLU_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);

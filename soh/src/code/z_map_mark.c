@@ -4,6 +4,7 @@
 #include "soh/OTRGlobals.h"
 #include "soh/ResourceManagerHelpers.h"
 #include "soh/Enhancements/cosmetics/cosmeticsTypes.h"
+#include "soh/Enhancements/Modern/ModernHud.h"
 #include "soh/Enhancements/savestate_serialize.h"
 
 typedef struct {
@@ -133,7 +134,7 @@ void MapMark_DrawForDungeon(PlayState* play) {
             };
             Y_Margins_Minimap_ic = Bottom_MC_Margin;
         } else {
-            X_Margins_Minimap_ic = 0;
+            X_Margins_Minimap_ic = ModernHud_MinimapMargin(); // SOH [OOT Modern]
             Y_Margins_Minimap_ic = 0;
         }
 

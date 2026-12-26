@@ -27,6 +27,47 @@ void* Graph_Alloc(GraphicsContext* gfxCtx, size_t size);
 u16 SurfaceType_GetSfx(CollisionContext* colCtx, CollisionPoly* poly, s32 bgId);
 }
 
+// Light around flames and fairies. Half of the original disc is at full strength and looks like a coin: this one fades
+// from its centre. Same layout as the original texture, the left half of the disc (the tile mirrors it).
+extern "C" Gfx* ModernRender_SoftGlow(Gfx* gfx) {
+    if (!Modern::Render::IsActive()) {
+        return nullptr;
+    }
+    constexpr int kWidth = 32;
+    constexpr int kHeight = 64;
+    alignas(8) static u8 sGlow[kWidth * kHeight];
+    static bool sReady = false;
+    if (!sReady) {
+        sReady = true;
+        constexpr float kFall = 3.2f;
+        const float edge = std::exp(-kFall);
+        for (int y = 0; y < kHeight; y++) {
+            for (int x = 0; x < kWidth; x++) {
+                const float dx = (kWidth - (x + 0.5f)) / kWidth;
+                const float dy = (y + 0.5f - kHeight / 2) / (kHeight / 2);
+                const float light = (std::exp(-kFall * std::sqrt(dx * dx + dy * dy)) - edge) / (1.0f - edge);
+                sGlow[y * kWidth + x] = static_cast<u8>(std::clamp(light, 0.0f, 1.0f) * 255.0f + 0.5f);
+            }
+        }
+    }
+    gDPPipeSync(gfx++);
+    // The colour of the light all over, only its strength fades
+    gDPSetCombineLERP(gfx++, 0, 0, 0, PRIMITIVE, TEXEL0, 0, PRIMITIVE, 0, 0, 0, 0, PRIMITIVE, TEXEL0, 0, PRIMITIVE, 0);
+    gDPSetAlphaCompare(gfx++, G_AC_NONE);
+    gDPLoadTextureBlock(gfx++, sGlow, G_IM_FMT_I, G_IM_SIZ_8b, kWidth, kHeight, 0, G_TX_MIRROR | G_TX_WRAP,
+                        G_TX_MIRROR | G_TX_WRAP, 5, 6, G_TX_NOLOD, G_TX_NOLOD);
+    return gfx;
+}
+
+// Torches have a pure yellow light, as much green as red: on the blue stone of the night it turns green. Flames give an
+// orange one
+extern "C" void ModernRender_LightColor(const u8* color, u8* out) {
+    const bool flame = color[0] == color[1] && color[2] == 0;
+    out[0] = color[0];
+    out[1] = flame ? static_cast<u8>(color[1] * 0.7f) : color[1];
+    out[2] = flame ? static_cast<u8>(color[0] * 0.22f) : color[2];
+}
+
 namespace Modern::Render {
 
 namespace {
@@ -235,7 +276,9 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
     p->extra[0] = (float)shadows;
     p->extra[1] = kVignette[fx];
     p->extra[2] = outdoors ? 38.0f : 65.0f;
-    p->extra[3] = 2600.0f;
+    // The occlusion fades with the fog, whose colour has no shade
+    const float fogStart = lights.fogNear < 1000 ? play->view.zNear / (1.0f - lights.fogNear / 1000.0f) : 2600.0f;
+    p->extra[3] = std::clamp(fogStart * 3.0f, 1.0f, 2600.0f);
 
     Player* player = GET_PLAYER(play);
     if (player != nullptr) {
@@ -276,8 +319,6 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
         p->atmosphere[3] = outdoors ? 2.0f : 0.62f; // indoors also relative to the room (renderer)
     }
 
-    // Only where the sky follows the time of day: scenes with a fixed light setting (title, cutscenes) keep their
-    // original painted sky
     // Cutscenes: cinematic depth of field (stronger with Vivid effects) and a slightly deeper vignette
     if (play->csCtx.state != CS_STATE_IDLE && fx > 0) {
         p->cinema[0] = fx >= 2 ? 0.85f : 0.6f;
@@ -285,6 +326,18 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
         p->extra[1] *= 1.25f;
     }
 
+    // Flashes and fades of the story cover the world with a colour before the effects of the screen are applied. Those
+    // that follow the shapes of the world go away with it, or they would draw them on the colour
+    if (env.fillScreen) {
+        const float seen = 1.0f - env.screenFillColor[3] / 255.0f;
+        for (float* strength : { &p->post[0], &p->extra[1], &p->reflect[0], &p->reflect[1], &p->atmosphere[0],
+                                 &p->cinema[0] }) {
+            *strength *= seen * seen; // the colour is drawn twice, over the opaque and the translucent list
+        }
+    }
+
+    // Only where the sky follows the time of day: scenes with a fixed light setting (title, cutscenes) keep their
+    // original painted sky
     sProceduralSky = CVarGetInteger(CVAR_MODERN_RENDER_SKY, 1) != 0 && outdoors && env.unk_BF == 0xFF &&
                      play->skyboxId == SKYBOX_NORMAL_SKY && !env.skyboxDisabled;
     p->sky[0] = sProceduralSky ? 1.0f : 0.0f;
@@ -369,8 +422,10 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
         p->pointPos[i][1] = (float)lp.y;
         p->pointPos[i][2] = (float)lp.z;
         p->pointPos[i][3] = (float)lp.radius;
+        u8 color[3];
+        ModernRender_LightColor(lp.color, color);
         for (int c = 0; c < 3; c++) {
-            p->pointColor[i][c] = lp.color[c] / 255.0f;
+            p->pointColor[i][c] = color[c] / 255.0f;
         }
     }
     p->pointInfo[0] = (float)lightCount;

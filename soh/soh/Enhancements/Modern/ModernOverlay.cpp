@@ -1,6 +1,7 @@
 #include "ModernOverlay.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <imgui.h>
@@ -112,6 +113,37 @@ void End() {
     ImGui::End();
 }
 
+void StrokeOutline(ImDrawList* dl, const ImVec2* points, int count, unsigned int color, float thickness) {
+    const auto isSharp = [points, count](int i) {
+        const ImVec2& a = points[(i + count - 1) % count];
+        const ImVec2& b = points[i];
+        const ImVec2& c = points[(i + 1) % count];
+        const float ux = b.x - a.x, uy = b.y - a.y, vx = c.x - b.x, vy = c.y - b.y;
+        const float lengths = std::sqrt((ux * ux + uy * uy) * (vx * vx + vy * vy));
+        return ux * vx + uy * vy < 0.5f * lengths; // turns by more than 60 degrees
+    };
+    int first = 0;
+    while (first < count && !isSharp(first)) {
+        first++;
+    }
+    if (first == count) {
+        dl->AddPolyline(points, count, color, ImDrawFlags_Closed, thickness);
+        return;
+    }
+    ImVector<ImVec2> part;
+    part.push_back(points[first]);
+    for (int k = 1; k <= count; k++) {
+        const int i = (first + k) % count;
+        part.push_back(points[i]);
+        if (isSharp(i)) {
+            dl->AddPolyline(part.Data, part.Size, color, ImDrawFlags_None, thickness);
+            dl->AddCircleFilled(points[i], thickness * 0.5f, color);
+            part.resize(0);
+            part.push_back(points[i]);
+        }
+    }
+}
+
 void DrawHeart(ImDrawList* dl, float x, float y, float size, unsigned int fillColor, unsigned int outlineColor,
                float outlineThickness) {
     int32_t count = 0;
@@ -122,7 +154,7 @@ void DrawHeart(ImDrawList* dl, float x, float y, float size, unsigned int fillCo
         path[i] = ImVec2(x + outline[i].x * size, y + outline[i].y * size);
     }
     dl->AddConcavePolyFilled(path.Data, path.Size, fillColor);
-    dl->AddPolyline(path.Data, path.Size, outlineColor, ImDrawFlags_Closed, outlineThickness);
+    StrokeOutline(dl, path.Data, path.Size, outlineColor, outlineThickness);
 }
 
 void DrawRupee(ImDrawList* dl, ImVec2 center, float height, unsigned int fillColor, unsigned int facetColor,

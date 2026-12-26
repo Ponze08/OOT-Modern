@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -40,6 +41,7 @@
 #include "ModernPlatform.h"
 #include "ModernSettings.h"
 #include "soh/Enhancements/game-interactor/GameInteractor.h"
+#include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 #include "soh/OTRGlobals.h"
 #include "soh/ShipInit.hpp"
 
@@ -863,7 +865,9 @@ CONTROLLERBUTTONS_T BitsForPress(Ctx ctx, int button, const HitEntry* hit) {
         case Ctx::Pause: {
             const PauseContext* pauseCtx = &gPlayState->pauseCtx;
             if (button == 1) {
-                return pauseCtx->state == 6 ? BTN_START : BTN_B;
+                // While the pages appear and leave too: the keys shown beside "Save" and "Close" stay the same
+                const bool pages = (pauseCtx->state >= 4 && pauseCtx->state <= 6) || pauseCtx->state == 0x12;
+                return pages ? BTN_START : BTN_B;
             }
             if (button != 0 || hit == nullptr) {
                 return 0;
@@ -888,6 +892,9 @@ CONTROLLERBUTTONS_T BitsForPress(Ctx ctx, int button, const HitEntry* hit) {
             }
         }
         case Ctx::FileSelect:
+            if (button == 0 && hit != nullptr && hit->kind == Hit::FileBack) {
+                return BTN_B;
+            }
             return button == 0 ? (hit != nullptr ? BTN_A : 0) : button == 1 ? BTN_B : 0;
         case Ctx::OtherMenu:
             return button == 0 ? BTN_A : button == 1 ? BTN_B : 0;
@@ -895,6 +902,77 @@ CONTROLLERBUTTONS_T BitsForPress(Ctx ctx, int button, const HitEntry* hit) {
         default:
             return 0;
     }
+}
+
+// --- Typing the name of a file ------------------------------------------------------------------------------------
+
+std::deque<uint32_t> sTyped;
+bool sNameByArrows = false; // the cursor of the name keyboard was moved with the arrow keys
+
+// The computer keyboard writes the name: its keys are letters, not the buttons they stand for in play.
+bool IsTypingName(const FileChooseContext* fc = nullptr) {
+    return gPlayState == nullptr && GetAppliedScheme() == Scheme::MouseKeyboard && FileSelect::IsNameEntry(fc) &&
+           !Wnd()->GetGui()->GetMenuOrMenubarVisible() && !ImGui::GetIO().WantTextInput;
+}
+
+// Moves the cursor of the original keyboard to a letter (0..64).
+void PointAtNameKey(FileChooseContext* fc, int32_t index) {
+    fc->kbdX = static_cast<s16>(index % 13);
+    fc->kbdY = static_cast<s16>(index / 13);
+    fc->charIndex = static_cast<s16>(index);
+}
+
+void PointAtNameButton(FileChooseContext* fc, int32_t button) {
+    fc->kbdX = static_cast<s16>(button);
+    fc->kbdY = 5;
+}
+
+// One typed letter per game frame, as if its key had been chosen on the original keyboard.
+void ApplyTyping(FileChooseContext* fc, ::Input* input) {
+    if (!IsTypingName(fc) || sTyped.empty()) {
+        return;
+    }
+    const uint32_t c = sTyped.front();
+    sTyped.pop_front();
+    if (c == '\r') {
+        if (!sNameByArrows) {
+            PointAtNameButton(fc, FS_KBD_BTN_END);
+        }
+        input->press.button |= BTN_A;
+        return;
+    }
+    if (c == '\b') {
+        if (fc->newFileNameCharCount > 0) {
+            input->press.button |= BTN_B;
+        }
+        return;
+    }
+    const int32_t key = FileSelect::NameKeyFor(c);
+    if (key < 0) {
+        return;
+    }
+    if (FileSelect::IsNameFull(fc)) {
+        PlaySystemSfx(NA_SE_SY_FSEL_ERROR);
+        return;
+    }
+    sNameByArrows = false;
+    PointAtNameKey(fc, key);
+    input->press.button |= BTN_A;
+}
+
+// The arrow keys are the D-pad, which the menus of the game ignore: there they move the cursor like the stick.
+void ArrowsToStick(OSContPad* pad) {
+    if (!Platform::GameWindowFocused() || Wnd()->GetGui()->GetMenuOrMenubarVisible()) {
+        return;
+    }
+    const int x = ImGui::IsKeyDown(ImGuiKey_RightArrow) - ImGui::IsKeyDown(ImGuiKey_LeftArrow);
+    const int y = ImGui::IsKeyDown(ImGuiKey_UpArrow) - ImGui::IsKeyDown(ImGuiKey_DownArrow);
+    if (x == 0 && y == 0) {
+        return;
+    }
+    pad->button &= ~(BTN_DUP | BTN_DDOWN | BTN_DLEFT | BTN_DRIGHT);
+    pad->stick_x = static_cast<int8_t>(x * 80);
+    pad->stick_y = static_cast<int8_t>(y * 80);
 }
 
 void ProcessPads(OSContPad* pads) {
@@ -939,6 +1017,17 @@ void ProcessPads(OSContPad* pads) {
                 PlaySystemSfx(NA_SE_SY_CURSOR);
             }
         }
+    }
+
+    if (IsTypingName() && ActiveDevice() == Device::Keyboard) {
+        pad->button = 0;
+        pad->stick_x = pad->stick_y = 0;
+        sNameByArrows = sNameByArrows || ImGui::IsKeyDown(ImGuiKey_LeftArrow) ||
+                        ImGui::IsKeyDown(ImGuiKey_RightArrow) || ImGui::IsKeyDown(ImGuiKey_UpArrow) ||
+                        ImGui::IsKeyDown(ImGuiKey_DownArrow);
+    }
+    if (ctx == Ctx::FileSelect || ctx == Ctx::OtherMenu || ctx == Ctx::Choice) {
+        ArrowsToStick(pad);
     }
 
     // Mouse buttons
@@ -1019,31 +1108,88 @@ void ProcessPads(OSContPad* pads) {
     }
 }
 
-// File select: hover moves the original cursor (buttonIndex / confirmButtonIndex) before FileChoose reads input.
-void ApplyFileSelectHover(void* gameState) {
-    if (GetAppliedScheme() != Scheme::MouseKeyboard || !PointerActive() || MouseBlocked()) {
+// File select: the mouse moves the cursor of the original menu before FileChoose reads the buttons.
+void ApplyFileSelectPointer(FileChooseContext* fc, ::Input* input) {
+    static ImVec2 sPointer(-1.0f, -1.0f);
+    if (!PointerActive() || MouseBlocked()) {
         return;
     }
-    FileChooseContext* fc = static_cast<FileChooseContext*>(gameState);
-    ::Input* input = &fc->state.input[0];
     const ImVec2 mouse = ImGui::GetIO().MousePos;
+    const bool moved = std::fabs(mouse.x - sPointer.x) + std::fabs(mouse.y - sPointer.y) > 0.5f;
+    sPointer = mouse;
     const HitEntry* hit = HitAt(mouse);
     if (hit == nullptr) {
         return;
     }
+    // A resting pointer leaves the cursor to the keys
+    const bool clicked = (input->press.button & sLeft.bits & BTN_A) != 0;
+    if (!moved && !clicked) {
+        return;
+    }
+    const bool config = fc->menuMode == FS_MENU_MODE_CONFIG;
+    const s16 mode = fc->configMode;
+    const s16 index = static_cast<s16>(hit->index);
     bool changed = false;
-    if ((hit->kind == Hit::FileCard || hit->kind == Hit::FileButton) && fc->menuMode == FS_MENU_MODE_CONFIG &&
-        fc->configMode == CM_MAIN_MENU) {
-        if (fc->buttonIndex != hit->index) {
-            fc->buttonIndex = static_cast<s16>(hit->index);
-            changed = true;
-        }
-    } else if (hit->kind == Hit::FileConfirm && fc->menuMode == FS_MENU_MODE_SELECT &&
-               fc->selectMode == SM_CONFIRM_FILE) {
-        if (fc->confirmButtonIndex != hit->index) {
-            fc->confirmButtonIndex = static_cast<s16>(hit->index);
-            changed = true;
-        }
+    const auto point = [&changed](s16& cursor, s16 value) {
+        changed = cursor != value;
+        cursor = value;
+    };
+    switch (hit->kind) {
+        case Hit::FileCard:
+        case Hit::FileButton:
+            if (config && (mode == CM_MAIN_MENU || mode == CM_SELECT_COPY_SOURCE || mode == CM_SELECT_COPY_DEST ||
+                           mode == CM_ERASE_SELECT)) {
+                point(fc->buttonIndex, index);
+            }
+            break;
+        case Hit::FileConfirm:
+            if (config && (mode == CM_COPY_CONFIRM || mode == CM_ERASE_CONFIRM)) {
+                point(fc->buttonIndex, index);
+            } else if (fc->menuMode == FS_MENU_MODE_SELECT && fc->selectMode == SM_CONFIRM_FILE) {
+                point(fc->confirmButtonIndex, index);
+            }
+            break;
+        case Hit::FileQuest:
+            if (config && mode == CM_QUEST_MENU && fc->questType[fc->buttonIndex] != hit->index) {
+                fc->questType[fc->buttonIndex] = static_cast<s8>(hit->index);
+                GameInteractor_ExecuteOnUpdateFileQuestSelection(static_cast<uint8_t>(hit->index));
+                changed = true;
+            }
+            break;
+        // A click on a letter writes it at once, also when the pointer had not selected it yet
+        case Hit::FileKey:
+            if (config && mode == CM_NAME_ENTRY && (fc->kbdY == 5 || fc->charIndex != index)) {
+                PointAtNameKey(fc, index);
+                sNameByArrows = false;
+                PlaySystemSfx(NA_SE_SY_FSEL_CURSOR);
+            }
+            return;
+        case Hit::FileKeyButton:
+            if (config && mode == CM_NAME_ENTRY && (fc->kbdY != 5 || fc->kbdX != index)) {
+                PointAtNameButton(fc, index);
+                sNameByArrows = false;
+                PlaySystemSfx(NA_SE_SY_FSEL_CURSOR);
+            }
+            return;
+        case Hit::FileOptionRow:
+        case Hit::FileOption:
+            if (config && mode == CM_OPTIONS_MENU) {
+                const int32_t row = hit->kind == Hit::FileOption ? hit->index / 8 : hit->index;
+                uint8_t* current = FileSelect::OptionsRow();
+                changed = *current != row;
+                *current = static_cast<uint8_t>(row);
+                if (clicked) {
+                    if (hit->kind == Hit::FileOption && FileSelect::OptionsValue(row) != hit->index % 8) {
+                        FileSelect::SetOptionsValue(row, hit->index % 8);
+                        changed = true;
+                    }
+                    // The button would move to the next row
+                    input->press.button &= ~BTN_A;
+                }
+            }
+            break;
+        default:
+            return;
     }
     if (changed) {
         PlaySystemSfx(NA_SE_SY_FSEL_CURSOR);
@@ -1052,8 +1198,22 @@ void ApplyFileSelectHover(void* gameState) {
     }
 }
 
+void OnFileSelectInput(void* gameState) {
+    if (GetAppliedScheme() != Scheme::MouseKeyboard) {
+        return;
+    }
+    FileChooseContext* fc = static_cast<FileChooseContext*>(gameState);
+    ::Input* input = &fc->state.input[0];
+    // The mouse goes back from the name at once; the button would erase a letter at a time
+    if (FileSelect::IsNameEntry(fc) && (input->press.button & (sLeft.bits | sRight.bits) & BTN_B) != 0) {
+        FileSelect::ClearName(fc);
+    }
+    ApplyTyping(fc, input);
+    ApplyFileSelectPointer(fc, input);
+}
+
 void RegisterModernInput() {
-    COND_HOOK(OnFileChooseMain, true, ApplyFileSelectHover);
+    COND_HOOK(OnFileChooseMain, true, OnFileSelectInput);
 }
 
 static RegisterShipInitFunc initFunc(RegisterModernInput, {});
@@ -1180,6 +1340,19 @@ void AddHit(Hit kind, int32_t index, const ImVec2& min, const ImVec2& max) {
         return;
     }
     sHits.push_back({ kind, index, min, max });
+}
+
+void CollectTyping() {
+    if (!IsTypingName()) {
+        sTyped.clear();
+        sNameByArrows = false;
+        return;
+    }
+    for (const ImWchar c : ImGui::GetIO().InputQueueCharacters) {
+        if (sTyped.size() < 32) {
+            sTyped.push_back(c);
+        }
+    }
 }
 
 int32_t MouseButtonFor(uint32_t bitmask) {

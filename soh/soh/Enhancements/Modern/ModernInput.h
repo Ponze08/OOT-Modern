@@ -62,9 +62,15 @@ enum class Hit : uint8_t {
     PauseZ,       // page arrow left
     PauseR,       // page arrow right
     PromptChoice, // index: promptChoice value (0 = yes, 4 = no)
-    FileCard,     // index: buttonIndex 0..2
-    FileButton,   // index: buttonIndex 3..5 (copy, erase, options)
-    FileConfirm,  // index: confirmButtonIndex (0 = start, 1 = back)
+    FileCard,      // index: buttonIndex 0..2
+    FileButton,    // index: buttonIndex 3..5 (copy, erase, options; 3 is back while copying and erasing)
+    FileConfirm,   // index: 0 = yes, 1 = back
+    FileQuest,     // index: quest of a new file (QUEST_NORMAL..)
+    FileKey,       // index: charIndex of the name keyboard, 0..64
+    FileKeyButton, // index: FS_KBD_BTN_BACKSPACE or FS_KBD_BTN_END
+    FileOptionRow, // index: row of the options (FS_SETTING_AUDIO..)
+    FileOption,    // index: row * 8 + value
+    FileBack,      // the way back of any file select screen
 };
 void BeginHits();
 void AddHit(Hit kind, int32_t index, const ImVec2& min, const ImVec2& max);
@@ -73,6 +79,9 @@ bool PointerActive();
 // Mouse button (0 left, 1 right, 2 middle) that currently stands for the N64 button `bitmask` in the Mouse &
 // keyboard scheme (e.g. B is the left button in play, the right one in menus), or -1 when only keys do.
 int32_t MouseButtonFor(uint32_t bitmask);
+// Takes the letters typed on the computer keyboard since the last frame for the name entry of the file select
+// (Mouse & keyboard scheme). Called while the Modern name entry is drawn.
+void CollectTyping();
 
 } // namespace Modern::Input
 

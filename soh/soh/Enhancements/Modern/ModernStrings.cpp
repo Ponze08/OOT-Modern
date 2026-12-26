@@ -14,7 +14,9 @@
 // UTF-8 sequences spelled out: this target is not compiled with /utf-8 on MSVC.
 #define A_GRAVE "\xC3\xA0"
 #define E_GRAVE "\xC3\xA8"
+#define E_ACUTE "\xC3\xA9"
 #define I_GRAVE "\xC3\xAC"
+#define O_GRAVE "\xC3\xB2"
 #define U_GRAVE "\xC3\xB9"
 
 namespace Modern {
@@ -35,10 +37,10 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
     { "Interface", "Interfaccia" },
     { "Interface Mode", "Modalit" A_GRAVE " interfaccia" },
     { "Classic keeps the original interface exactly as it is.\n"
-      "Modern replaces hearts, magic, rupees/keys and the A-button label with the new HUD.\n"
+      "Modern brings the new HUD, menus and dialogue boxes.\n"
       "You can switch back to Classic at any time.",
       "Classica mantiene l'interfaccia originale senza modifiche.\n"
-      "Moderna sostituisce cuori, magia, rupie/chiavi ed etichetta del pulsante A con il nuovo HUD.\n"
+      "Moderna porta il nuovo HUD, i nuovi menu e i nuovi riquadri dei dialoghi.\n"
       "Puoi tornare a Classica in qualsiasi momento." },
     { "Classic", "Classica" },
     { "Modern", "Moderna" },
@@ -67,11 +69,13 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
     { "Rupees and Keys", "Rupie e chiavi" },
     { "Modern rupee and small key counters. When off, the original counters are drawn.",
       "Contatori moderni di rupie e chiavi piccole. Se disattivati, vengono disegnati quelli originali." },
-    { "Action Prompts", "Indicazioni azioni" },
-    { "Shows the current A-button action as readable text below the item buttons\n"
-      "(replaces the small label printed on the A button).",
-      "Mostra l'azione attuale del pulsante A come testo leggibile sotto i pulsanti oggetto\n"
-      "(sostituisce la piccola etichetta stampata sul pulsante A)." },
+    { "Item Buttons and Prompts", "Pulsanti oggetto e indicazioni" },
+    { "Modern sword and item buttons with the key to press, and the current action as readable text\n"
+      "below them. When off, the original buttons are drawn. They are also kept with N64 prompts, with\n"
+      "items on the D-pad and when the cosmetics editor moves them.",
+      "Pulsanti moderni per spada e oggetti con il tasto da premere, e l'azione attuale come testo\n"
+      "leggibile sotto di essi. Se disattivati, vengono disegnati quelli originali. Restano originali anche\n"
+      "con le indicazioni N64, con gli oggetti sulla croce e se spostati dall'editor cosmetico." },
     { "Show Numeric Values", "Mostra valori numerici" },
     { "Adds numbers next to hearts and the magic meter.",
       "Aggiunge i numeri accanto a cuori e barra della magia." },
@@ -87,16 +91,19 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
     { "Modern HUD active.", "HUD Moderno attivo." },
     { "No game loaded: the HUD appears once a save file is in play.",
       "Nessuna partita caricata: l'HUD compare quando un salvataggio " E_GRAVE " in gioco." },
-    { "Still Classic in this version: item buttons, minimap, pause menu and inventory.",
-      "Ancora Classici in questa versione: pulsanti oggetto, minimappa, menu di pausa e inventario." },
+    { "Still original in this version: item buttons, minimap and the option lists of the Randomizer, Boss Rush "
+      "and Speedrun quests.",
+      "Ancora originali in questa versione: pulsanti oggetto, minimappa ed elenchi di opzioni delle avventure "
+      "Randomizer, Boss Rush e Speedrun." },
     { "Restore OOT Modern Defaults", "Ripristina impostazioni OOT Modern" },
-    { "Resets every OOT Modern option, returning to the Classic interface.",
-      "Reimposta tutte le opzioni OOT Modern e torna all'interfaccia Classica." },
+    { "Resets every OOT Modern option and brings back your own controls and graphics options.",
+      "Reimposta tutte le opzioni OOT Modern e ripristina i tuoi comandi e le tue opzioni grafiche." },
     { "Restore OOT Modern Defaults", "Ripristino OOT Modern" },
-    { "All OOT Modern options will return to their defaults (Classic interface).\n"
-      "Save files and other settings are not affected. Continue?",
-      "Tutte le opzioni OOT Modern torneranno ai valori predefiniti (interfaccia Classica).\n"
-      "Salvataggi e altre impostazioni non vengono toccati. Continuare?" },
+    { "All OOT Modern options will return to their defaults; the controls and graphics options you had before\n"
+      "choosing a scheme or a profile come back. Save files are not affected. Continue?",
+      "Tutte le opzioni OOT Modern torneranno ai valori predefiniti; tornano anche i comandi e le opzioni\n"
+      "grafiche che avevi prima di scegliere uno schema o un profilo. I salvataggi non vengono toccati. "
+      "Continuare?" },
     { "Restore", "Ripristina" },
     { "Cancel", "Annulla" },
     { "Available with the Modern interface mode.", "Disponibile con la modalit" A_GRAVE " interfaccia Moderna." },
@@ -176,10 +183,12 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
       "Salta i loghi iniziali, mostra la schermata OOT Modern e un nuovo invito sulla schermata del titolo.\n"
       "Scena, logo e copyright del titolo restano originali." },
     { "Modern File Select", "Selezione partita moderna" },
-    { "Save cards with name, hearts, medallions and stats for the main file select and the open-file prompt.\n"
-      "Saving, loading, copy, erase, name entry and options keep the original logic and screens.",
-      "Schede dei salvataggi con nome, cuori, medaglioni e statistiche per la selezione partita e la conferma.\n"
-      "Salvataggio, caricamento, copia, cancellazione, nome e opzioni mantengono logica e schermate originali." },
+    { "New screens for the whole file select: save cards with name, hearts, medallions and stats, copy and\n"
+      "erase, quest choice, name entry (you can type it on the keyboard) and options.\n"
+      "Saves and rules stay original.",
+      "Nuove schermate per tutta la selezione partita: schede con nome, cuori, medaglioni e statistiche, copia e\n"
+      "cancellazione, scelta dell'avventura, nome (si scrive anche con la tastiera) e opzioni.\n"
+      "Salvataggi e regole restano originali." },
     { "Modern Pause Menu", "Menu di pausa moderno" },
     { "New Items, Map, Quest Status and Equipment pages, transitions and save prompt, with the original\n"
       "icons and maps. Cursor, equipping, C-button assignment and saving use the original logic and controls.",
@@ -187,10 +196,10 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
       "icone e mappe originali. Cursore, equipaggiamento, pulsanti C e salvataggio usano logica e comandi\n"
       "originali." },
     { "Modern Dialogue Boxes", "Riquadri dei dialoghi moderni" },
-    { "Rounded, more readable boxes for dialogue, signs and messages. The text, its timing and the choices\n"
-      "stay original. The ocarina staff stays original.",
-      "Riquadri arrotondati e pi\xC3\xB9 leggibili per dialoghi, cartelli e messaggi. Testo, tempi e scelte\n"
-      "restano originali. Il pentagramma dell'ocarina resta originale." },
+    { "Rounded, more readable boxes and sharp letters for dialogue, signs and messages, and a new ocarina staff.\n"
+      "They show the keys or buttons you really press. The words, their timing and the choices stay original.",
+      "Riquadri arrotondati e lettere nitide per dialoghi, cartelli e messaggi, e un nuovo pentagramma per\n"
+      "l'ocarina. Mostrano i tasti che premi davvero. Parole, tempi e scelte restano originali." },
     { "Modern Place Names", "Nomi dei luoghi moderni" },
     { "Adds a modern frame to the original place name shown when entering an area.",
       "Aggiunge una cornice moderna al nome originale del luogo mostrato quando entri in un'area." },
@@ -225,6 +234,53 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
     { "There is no empty file.", "Non ci sono slot vuoti." },
     { "This is an empty file.", "Questo slot " E_GRAVE " vuoto." },
     { "This file is in use.", "Questa partita " E_GRAVE " in uso." },
+    { "Choose", "Scegli" },
+    { "Copy which file?", "Quale partita vuoi copiare?" },
+    { "Copy it to which slot?", "In quale slot vuoi copiarla?" },
+    { "Make this copy?", "Fare questa copia?" },
+    { "File copied", "Partita copiata" },
+    { "From File %d to File %d", "Dallo slot %d allo slot %d" },
+    { "Erase which file?", "Quale partita vuoi cancellare?" },
+    { "Erase this file?", "Cancellare questa partita?" },
+    { "File erased", "Partita cancellata" },
+    { "An erased file cannot be brought back.", "Una partita cancellata non si pu" O_GRAVE " recuperare." },
+    // New file: quest and name
+    { "Choose your quest", "Scegli l'avventura" },
+    { "Original Quest", "Avventura originale" },
+    { "Ocarina of Time as it has always been.", "Ocarina of Time com'" E_GRAVE " sempre stato." },
+    { "The same story with different, harder dungeons.",
+      "La stessa storia, con dungeon diversi e pi" U_GRAVE " difficili." },
+    { "Items change place in every new world.", "Gli oggetti cambiano posto a ogni nuovo mondo." },
+    { "The bosses, one after another.", "I boss, uno dopo l'altro." },
+    { "Speedrun", "Speedrun" },
+    { "The settings chosen now stay locked, with the timer on screen.",
+      "Le impostazioni scelte ora restano bloccate, con il cronometro sullo schermo." },
+    { "Speedrun Master Quest", "Speedrun Master Quest" },
+    { "A timed run through the Master Quest dungeons.", "Una corsa a tempo nei dungeon di Master Quest." },
+    { "What is your name?", "Come ti chiami?" },
+    { "Delete", "Elimina" },
+    { "Done", "Fine" },
+    { "You can type the name on the keyboard.", "Puoi scrivere il nome con la tastiera." },
+    // Options of the file select
+    { "Sound", "Audio" },
+    { "Stereo", "Stereo" },
+    { "For two speakers.", "Per due casse." },
+    { "Mono", "Mono" },
+    { "The same sound from every speaker.", "Lo stesso suono da ogni cassa." },
+    { "Headset", "Cuffie" },
+    { "For headphones.", "Per chi ascolta in cuffia." },
+    { "Surround", "Surround" },
+    { "For surround sound systems.", "Per impianti surround." },
+    { "Targeting", "Mira" },
+    { "Switch", "Alterna" },
+    { "Press once to lock onto a target, again to let it go.",
+      "Premi una volta per agganciare un bersaglio, di nuovo per lasciarlo." },
+    { "Hold", "Mantieni" },
+    { "The target stays locked while you hold the button.",
+      "Il bersaglio resta agganciato finch" E_ACUTE " tieni premuto il tasto." },
+    { "Language", "Lingua" },
+    { "Language of the original texts.", "Lingua dei testi originali." },
+    { "Choices are saved when you go back.", "Le scelte vengono salvate quando torni indietro." },
     // Pause menu
     { "Items", "Oggetti" },
     { "Map", "Mappa" },
@@ -298,13 +354,15 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
       "dark rooms and nights open up a little, bright scenes stay as they are.",
       "Raggi di luce dal cielo, da finestre e porte, pulviscolo che fluttua nella luce delle stanze e occhi che\n"
       "si adattano: stanze buie e notti un po' pi" U_GRAVE " leggibili, le scene luminose restano come sono." },
+    { "Previous page", "Pagina precedente" },
+    { "Next page", "Pagina successiva" },
 } };
 
 // Indexed by the DoAction enum (z64.h). Original English labels; Italian added for the new UI.
 constexpr std::array<Entry, 29> kDoActions = { {
     { "Attack", "Attacca" },   { "Check", "Esamina" },     { "Enter", "Entra" },   { "Return", "Torna" },
     { "Open", "Apri" },        { "Jump", "Salta" },        { "Decide", "Conferma" }, { "Dive", "Tuffati" },
-    { "Faster", "Accelera" },  { "Throw", "Lancia" },      { nullptr, nullptr },   { "Climb", "Arrampicati" },
+    { "Faster", "Accelera" },  { "Throw", "Lancia" },      { nullptr, nullptr },   { "Climb", "Sali" },
     { "Drop", "Lascia" },      { "Down", "Scendi" },       { "Save", "Salva" },    { "Speak", "Parla" },
     { "Next", "Avanti" },      { "Grab", "Afferra" },      { "Stop", "Fermati" },  { "Put Away", "Riponi" },
     { "Reel", "Riavvolgi" },   { "1", "1" },               { "2", "2" },           { "3", "3" },

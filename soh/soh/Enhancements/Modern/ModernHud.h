@@ -1,5 +1,26 @@
 #pragma once
 
+#include <stdbool.h>
+#include <stdint.h>
+
+// Called by Interface_Draw (z_parameter.c) where it is about to draw parts that have no VB_* hook. True when the
+// Modern HUD draws them instead.
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Clock of a timed event (TIMER_ID_MAIN or TIMER_ID_SUB).
+bool ModernHud_Timer(int32_t timerId);
+// Score of the horseback archery.
+bool ModernHud_ArcheryScore(void);
+// Margin of the minimap (Minimap_Draw in z_map_exp.c), in units of the original HUD: with the HUD kept in the central
+// 16:9 area of a wider picture the minimap follows it.
+int16_t ModernHud_MinimapMargin(void);
+
+#ifdef __cplusplus
+}
+#endif
+
 #ifdef __cplusplus
 
 #include <ship/window/gui/GuiWindow.h>

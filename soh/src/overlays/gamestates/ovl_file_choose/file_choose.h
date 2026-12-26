@@ -238,6 +238,7 @@ void FileChoose_SelectModeDraw(GameState* thisx);
 
 void FileChoose_PulsateCursor(GameState* thisx);
 void FileChoose_DrawOptions(GameState* thisx);
+u8* FileChoose_GetSelectedSetting(void);
 
 void FileChoose_DrawNameEntry(GameState* thisx);
 void FileChoose_DrawCharacter(GraphicsContext* gfxCtx, void* texture, s16 vtx);
@@ -257,6 +258,7 @@ void FileChoose_UpdateOptionsMenuNES(GameState* thisx);
 void FileChoose_StartOptionsNES(GameState* thisx);
 
 void FileChoose_DrawOptionsNES(GameState* thisx);
+u8* FileChoose_GetSelectedSettingNES(void);
 
 void FileChoose_DrawNameEntryNES(GameState* thisx);
 void FileChoose_DrawCharacterNES(GraphicsContext* gfxCtx, void* texture, s16 vtx);

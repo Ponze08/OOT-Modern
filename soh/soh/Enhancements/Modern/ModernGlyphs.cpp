@@ -253,7 +253,7 @@ std::string KeyLabel(int scancode) {
         case 1:
             return "Esc";
         case 14:
-            return it ? "Canc" : "Bksp";
+            return "Backspace"; // in Italian too: "Canc" is the other key, Delete
         case 15:
             return "Tab";
         case 28:
@@ -637,6 +637,14 @@ float DrawSingle(ImDrawList* dl, float x, float cy, float h, PromptStyle style, 
 constexpr Button kItemButtons[3] = { Button::CLeft, Button::CDown, Button::CRight };
 
 } // namespace
+
+float KeyWidth(int scancode, float height) {
+    return KeyCapWidth(scancode, height);
+}
+
+float DrawKey(ImDrawList* dl, float x, float centerY, float height, int scancode, float alpha) {
+    return DrawKeyCap(dl, x, centerY, height, scancode, alpha);
+}
 
 bool IsN64Style() {
     return Input::ResolvedPromptStyle() == PromptStyle::N64;

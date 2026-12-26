@@ -669,6 +669,13 @@ void Message_DrawTextboxIcon(PlayState* play, Gfx** p, s16 x, s16 y) {
         sIconFlashColorIdx ^= 1;
     }
 
+    // #region SOH [OOT Modern] The Modern interface draws its own sign
+    if (ModernDialogue_Marker(msgCtx, x, y)) {
+        msgCtx->stateTimer++;
+        return;
+    }
+    // #endregion
+
     gDPPipeSync(gfx++);
 
     gDPSetCombineLERP(gfx++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0, PRIMITIVE,
@@ -1588,11 +1595,11 @@ void Message_DrawText(PlayState* play, Gfx** gfxP) {
                     Audio_PlaySfxGeneral(0, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
                                          &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
                 }
-                // #region SOH [OOT Modern] button icons drawn as the real input
+                // #region SOH [OOT Modern] letters in the modern font, button icons drawn as the real input
                 {
-                    s16 modernAdvance = ModernDialogue_ButtonIcon(
-                        character, msgCtx->textPosX, msgCtx->textPosY, R_TEXT_CHAR_SCALE / 100.0f,
-                        msgCtx->textColorAlpha, (s16)(sFontWidths[character - ' '] * (R_TEXT_CHAR_SCALE / 100.0f)));
+                    s16 modernAdvance = ModernDialogue_Character(
+                        msgCtx, i, R_TEXT_CHAR_SCALE / 100.0f,
+                        (s16)(sFontWidths[character - ' '] * (R_TEXT_CHAR_SCALE / 100.0f)));
                     if (modernAdvance > 0) {
                         charTexIdx += FONT_CHAR_TEX_SIZE;
                         msgCtx->textPosX += modernAdvance;

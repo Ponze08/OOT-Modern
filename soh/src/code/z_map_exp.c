@@ -9,6 +9,7 @@
 #include "soh/OTRGlobals.h"
 #include "soh/Enhancements/cosmetics/cosmeticsTypes.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
+#include "soh/Enhancements/Modern/ModernHud.h"
 #include "soh/Enhancements/savestate_serialize.h"
 #include <libultraship/bridge/consolevariablebridge.h>
 
@@ -632,7 +633,7 @@ void Minimap_DrawCompassIcons(PlayState* play) {
         };
         Y_Margins_Minimap = Bottom_MM_Margin;
     } else {
-        X_Margins_Minimap = 0;
+        X_Margins_Minimap = ModernHud_MinimapMargin(); // SOH [OOT Modern]
         Y_Margins_Minimap = 0;
     }
 
@@ -803,7 +804,7 @@ void Minimap_Draw(PlayState* play) {
             };
             Y_Margins_Minimap = Bottom_MM_Margin;
         } else {
-            X_Margins_Minimap = 0;
+            X_Margins_Minimap = ModernHud_MinimapMargin(); // SOH [OOT Modern]
             Y_Margins_Minimap = 0;
         }
 
@@ -1009,7 +1010,9 @@ void Minimap_Draw(PlayState* play) {
                         // dimension or hide them entirely if the fix is applied
                         if (gMapData->owEntranceIconPosY[sEntranceIconMapIndex] == 0) {
                             entranceY = 0;
-                            entranceX = CVarGetInteger(CVAR_ENHANCEMENT("FixDungeonMinimapIcon"), 0)
+                            // SOH [OOT Modern] always hidden with the Modern interface
+                            entranceX = (CVarGetInteger(CVAR_ENHANCEMENT("FixDungeonMinimapIcon"), 0) ||
+                                         CVarGetInteger(CVAR_SETTING("Modern.Mode"), 1))
                                             ? -9999
                                             : OTRGetRectDimensionFromLeftEdge(0);
                         }

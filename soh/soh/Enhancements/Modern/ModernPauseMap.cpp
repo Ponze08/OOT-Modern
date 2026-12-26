@@ -24,6 +24,7 @@ extern "C" {
 #include "variables.h"
 #include "src/overlays/misc/ovl_kaleido_scope/z_kaleido_scope.h"
 #include "textures/icon_item_field_static/icon_item_field_static.h"
+#include "textures/parameter_static/parameter_static.h"
 #include "textures/icon_item_dungeon_static/icon_item_dungeon_static.h"
 extern PlayState* gPlayState;
 extern PauseMapMarksData gPauseMapMarkDataTable[];
@@ -105,6 +106,37 @@ bool Decode(const Fast::Texture& tex, const Rgba* palette, std::vector<Rgba>* ou
     return true;
 }
 
+// Some icons of 16 texels are cut out with all or nothing (Link's head on the floors of a dungeon): enlarged, every
+// texel of the outline is a step. The outline of the 4x picture is drawn again from the share of covered texels
+// around each point, which gives round corners and straight diagonals.
+void SoftenOutline(const std::vector<Rgba>& pixels, int w, int h, uint8_t* rebuilt) {
+    for (int y = 0; y < h * 4; y++) {
+        for (int x = 0; x < w * 4; x++) {
+            // In texels, the centre of the first one at 0
+            const float cx = (x + 0.5f) / 4.0f - 0.5f;
+            const float cy = (y + 0.5f) / 4.0f - 0.5f;
+            const int nearX = static_cast<int>(std::lround(cx));
+            const int nearY = static_cast<int>(std::lround(cy));
+            float covered = 0.0f;
+            float total = 0.0f;
+            for (int ty = nearY - 2; ty <= nearY + 2; ty++) {
+                for (int tx = nearX - 2; tx <= nearX + 2; tx++) {
+                    const float dx = tx - cx;
+                    const float dy = ty - cy;
+                    const float weight = std::exp(-(dx * dx + dy * dy) * 1.4f);
+                    total += weight;
+                    if (tx >= 0 && ty >= 0 && tx < w && ty < h && pixels[ty * w + tx].a > 127) {
+                        covered += weight;
+                    }
+                }
+            }
+            const float t = std::clamp((covered / total - 0.36f) / 0.28f, 0.0f, 1.0f);
+            rebuilt[(static_cast<size_t>(y) * w * 4 + x) * 4 + 3] =
+                static_cast<uint8_t>(t * t * (3.0f - 2.0f * t) * 255.0f + 0.5f);
+        }
+    }
+}
+
 // Uploads pixels as a GUI texture: rebuilt at 4x by the Modern renderer's picture reconstruction (smooth edges,
 // no blocks), or enlarged by an integer factor (nearest) when that is not available.
 bool Upload(const std::string& name, const std::vector<Rgba>& pixels, int w, int h, int scale) {
@@ -115,6 +147,10 @@ bool Upload(const std::string& name, const std::vector<Rgba>& pixels, int w, int
     auto rebuilt = std::make_shared<std::vector<char>>(static_cast<size_t>(w) * 4 * h * 4 * 4);
     if (gfx_modern_upscale_picture(reinterpret_cast<const uint8_t*>(pixels.data()), static_cast<uint32_t>(w),
                                    static_cast<uint32_t>(h), reinterpret_cast<uint8_t*>(rebuilt->data()))) {
+        const bool cutOut = std::all_of(pixels.begin(), pixels.end(), [](Rgba p) { return p.a == 0 || p.a == 255; });
+        if (w <= 16 && h <= 16 && cutOut) {
+            SoftenOutline(pixels, w, h, reinterpret_cast<uint8_t*>(rebuilt->data()));
+        }
         scale = 1;
         w *= 4;
         h *= 4;
@@ -699,6 +735,37 @@ void DrawDungeonMap(ImDrawList* dl, const PauseLayout& L, const PauseContext* pa
 }
 
 } // namespace
+
+ImTextureID ItemIconTexture(int32_t itemId) {
+    auto gui = Gui();
+    if (gui == nullptr || itemId < 0 || itemId >= static_cast<int32_t>(ARRAY_COUNT(gItemIcons)) ||
+        gItemIcons[itemId] == nullptr) {
+        return nullptr;
+    }
+    // Icons of a texture pack are used when the game uses them; they are large already and need no rebuild.
+    auto resources = Ship::Context::GetRawInstance()->GetResourceManager();
+    const bool pack = resources->IsAltAssetsEnabled();
+    char name[40];
+    snprintf(name, sizeof(name), "OOTModern_Item_%d%s", static_cast<int>(itemId), pack ? "_alt" : "");
+    if (!gui->HasTextureByName(name)) {
+        auto tex = std::dynamic_pointer_cast<Fast::Texture>(
+            resources->LoadResource(static_cast<const char*>(gItemIcons[itemId]), !pack));
+        std::vector<Rgba> pixels;
+        if (tex == nullptr) {
+            return nullptr;
+        }
+        if (tex->Width > 64 || (tex->Flags & TEX_FLAG_LOAD_AS_RAW) != 0) {
+            gui->LoadGuiTexture(name, *tex, "", ImVec4(1, 1, 1, 1));
+        } else if (!Decode(*tex, nullptr, &pixels) || !Upload(name, pixels, tex->Width, tex->Height, 4)) {
+            return nullptr;
+        }
+    }
+    return gui->GetTextureByName(name);
+}
+
+ImTextureID CarrotTexture() {
+    return CachedTexture("OOTModern_Carrot", gCarrotIconTex, 4);
+}
 
 void DrawMapPage(ImDrawList* dl, const PauseLayout& L, const PauseContext* pauseCtx) {
     if (gPlayState == nullptr) {

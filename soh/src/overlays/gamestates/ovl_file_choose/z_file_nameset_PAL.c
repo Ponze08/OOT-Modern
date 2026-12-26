@@ -690,6 +690,12 @@ void FileChoose_StartOptions(GameState* thisx) {
 static u8 sSelectedSetting;
 s8 sLastOptionButtonIndex = -1;
 
+// #region SOH [Modern] Row of the options menu under the cursor
+u8* FileChoose_GetSelectedSetting(void) {
+    return &sSelectedSetting;
+}
+// #endregion
+
 /**
  * Update the cursor and appropriate settings for the options menu.
  * If the player presses B, write the selected options to the SRAM header

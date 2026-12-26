@@ -90,7 +90,8 @@ bool IsReducedMotion();
 LanguageSetting GetLanguageSetting();
 float GetPanelOpacity();
 
-// Clears every OOT Modern CVar (back to Classic defaults), saves, and re-runs dependent registrations.
+// Clears every OOT Modern CVar (back to the defaults), gives the player's own controls and graphics options back,
+// saves, and re-runs dependent registrations.
 void RestoreDefaults();
 
 } // namespace Modern

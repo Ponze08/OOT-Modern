@@ -1,6 +1,7 @@
 #include "ModernHud.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <imgui.h>
@@ -12,11 +13,13 @@
 #include "ModernLayout.h"
 #include "ModernOverlay.h"
 #include "ModernPause.h"
+#include "ModernPausePrivate.h"
 #include "ModernSettings.h"
 #include "ModernStrings.h"
 #include "ModernTheme.h"
 #include "soh/Enhancements/cosmetics/cosmeticsTypes.h"
 #include "soh/Enhancements/game-interactor/GameInteractor.h"
+#include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 #include "soh/OTRGlobals.h"
 #include "soh/ShipInit.hpp"
 
@@ -43,7 +46,11 @@ enum HudElement : uint32_t {
     HUD_RUPEES = 1 << 2,
     HUD_KEYS = 1 << 3,
     HUD_ACTION = 1 << 4,
-    HUD_BUTTONS = 1 << 5, // classic B/C item buttons
+    HUD_BUTTONS = 1 << 5, // original B/C item buttons
+    HUD_ITEMS = 1 << 6,   // Modern item buttons: they replace the original ones, the A disc and the label on B
+    HUD_TIMER = 1 << 7,
+    HUD_SCORE = 1 << 8, // horseback archery
+    HUD_CARROTS = 1 << 9,
 };
 
 // Elements the original Interface_Draw asked to render during the latest game frame (reset at OnPlayDrawBegin).
@@ -57,6 +64,31 @@ struct AnimState {
     double flashUntil = 0.0;
 };
 AnimState sAnim;
+
+// What the item buttons show. Read when the game would draw the original ones, whose rules depend on the place, the
+// minigame and what Link is doing.
+struct ItemSlot {
+    int32_t item = ITEM_NONE;
+    float alpha = 0.0f;
+    int32_t ammo = -1; // -1: this item has no counter
+    bool full = false; // counter at its limit (original: green digits)
+};
+struct ItemsState {
+    std::array<ItemSlot, 4> slots; // B, C-Left, C-Down, C-Right
+    bool discs = true;             // false with Minimal UI, which only shows the icons
+    const char* bLabel = nullptr;  // action on B instead of an item ("Stop" while playing the ocarina)
+    float naviAlpha = 0.0f;        // above 0 while Navi calls
+};
+ItemsState sItems;
+
+// Clock of a timed event: it starts in the middle of the picture and moves below the hearts.
+struct ClockState {
+    float x = 0.0f; // of the original one, in 320x240 units: it tells how far it has moved
+    int32_t seconds = 0;
+    bool sub = false; // the second timer (original: yellow digits)
+    bool late = false; // last seconds (original: red digits)
+};
+ClockState sClock;
 
 constexpr int16_t kHealthPerHeart = 0x10;
 constexpr int32_t kHeartsPerRow = 10;
@@ -274,14 +306,14 @@ void DrawHearts(const DrawCtx& ctx, const HeartsLayout& layout) {
 
         // Outline: double defense uses the light border like the original white-bordered hearts
         const Theme::Rgb border = doubleDefense ? ddBorder : Theme::kOutline;
-        ctx.dl->AddPolyline(path.Data, path.Size, Theme::Color(border, alpha), ImDrawFlags_Closed, outlineThickness);
+        Overlay::StrokeOutline(ctx.dl, path.Data, path.Size, Theme::Color(border, alpha), outlineThickness);
 
         // Low health: accent ring on the current heart, pulsing or static (not color-only: shape + thickness)
         if (critical && i == currentHeart) {
             const float ringAlpha = ctx.reducedMotion ? 1.0f : 0.45f + 0.55f * pulse;
             BuildHeartPath(path, pos, layout.size, scale + 0.16f);
-            ctx.dl->AddPolyline(path.Data, path.Size, Theme::Color(Theme::kAccent, alpha * ringAlpha),
-                                ImDrawFlags_Closed, std::max(1.5f, 2.4f * ctx.u));
+            Overlay::StrokeOutline(ctx.dl, path.Data, path.Size, Theme::Color(Theme::kAccent, alpha * ringAlpha),
+                                   std::max(1.5f, 2.4f * ctx.u));
         }
     }
 
@@ -470,63 +502,282 @@ void DrawCounters(const DrawCtx& ctx, bool showRupees, bool showKeys) {
     }
 }
 
-// --- Action prompt ----------------------------------------------------------------------------------------------
+// --- Prompts ----------------------------------------------------------------------------------------------------
 
-void DrawActionPrompt(const DrawCtx& ctx) {
-    InterfaceContext* interfaceCtx = &gPlayState->interfaceCtx;
-    const char* label = DoActionLabel(interfaceCtx->unk_1F0);
-    if (label == nullptr) {
-        return;
-    }
-    const float alpha = interfaceCtx->aAlpha / 255.0f;
-    if (alpha <= 0.0f) {
-        return;
-    }
+float PromptHeight(const DrawCtx& ctx) {
+    return (std::max(Theme::kButtonGlyph, Theme::kTextSize) + Theme::kPanelPadding) * ctx.u;
+}
 
-    // Original A-button color rules (z_parameter.c Interface_Draw): custom color, else N64/GameCube scheme.
-    const bool gameCube =
-        CVarGetInteger(CVAR_COSMETIC("DefaultColorScheme"), COLORSCHEME_N64) == COLORSCHEME_GAMECUBE;
-    const Theme::Rgb aColor = CosmeticColor(CVAR_COSMETIC("HUD.AButton.Changed"), CVAR_COSMETIC("HUD.AButton.Value"),
-                                            gameCube ? Theme::Rgb{ 0, 200, 50 } : Theme::Rgb{ 90, 90, 255 });
-
-    // Anchor: right edge and bottom of the original C-button cluster (C-Right x, C-Down y), mapped to the screen.
-    const float clusterRightN64 = OTRGetDimensionFromRightEdge(R_ITEM_BTN_X(3)) + R_ITEM_BTN_WIDTH(3);
-    const float clusterBottomN64 = static_cast<float>(R_ITEM_BTN_Y(2) + R_ITEM_BTN_WIDTH(2)) + 4.0f;
-    const Point anchor = Layout::N64ToScreen(ctx.image, clusterRightN64, clusterBottomN64);
-
+// A button and what it does, on a panel ending at `right`. `attention` (0 to 1) lights the border of the panel.
+void DrawPrompt(const DrawCtx& ctx, float right, float top, Glyphs::Button button, const char* label, float alpha,
+                float attention = 0.0f) {
     const float pad = Theme::kPanelPadding * ctx.u;
     const float textSize = Theme::kTextSize * ctx.u;
     const float glyph = Theme::kButtonGlyph * ctx.u;
-    const float textW = TextWidth(ctx, textSize, label);
-    const float height = std::max(glyph, textSize) + pad;
-    const float width = pad * 0.6f + glyph + Theme::kSpaceSm * ctx.u + textW + pad;
-    const float right = std::min(anchor.x, ctx.image.Right() - ctx.margin);
-    const ImVec2 min(std::max(right - width, ctx.image.x + ctx.margin), anchor.y);
+    const bool n64 = Glyphs::IsN64Style();
+    const float glyphW = n64 ? glyph : Glyphs::Width(button, glyph);
+    const float height = PromptHeight(ctx);
+    const float width = pad * 0.6f + glyphW + Theme::kSpaceSm * ctx.u + TextWidth(ctx, textSize, label) + pad;
+    const ImVec2 min(std::max(right - width, ctx.image.x + ctx.margin), top);
     const ImVec2 max(min.x + width, min.y + height);
 
     DrawPanel(ctx, min, max, alpha);
-    float glyphRight = 0.0f;
-    if (Glyphs::IsN64Style()) {
-        const ImVec2 glyphCenter(min.x + pad * 0.6f + glyph * 0.5f, min.y + height * 0.5f);
-        ctx.dl->AddCircleFilled(glyphCenter, glyph * 0.5f, Theme::Color(aColor, alpha), 24);
-        ctx.dl->AddCircle(glyphCenter, glyph * 0.5f, Theme::Color(Theme::kOutline, alpha), 24,
+    if (attention > 0.0f) {
+        ctx.dl->AddRect(min, max, Theme::Color(Theme::kAccent, alpha * attention), Theme::kPanelRounding * ctx.u, 0,
+                        std::max(1.5f, 2.2f * ctx.u));
+    }
+    const float glyphX = min.x + pad * 0.6f;
+    if (n64 && button == Glyphs::Button::A) {
+        // Original A-button color rules (z_parameter.c Interface_Draw): custom color, else N64/GameCube scheme.
+        const bool gameCube =
+            CVarGetInteger(CVAR_COSMETIC("DefaultColorScheme"), COLORSCHEME_N64) == COLORSCHEME_GAMECUBE;
+        const Theme::Rgb aColor =
+            CosmeticColor(CVAR_COSMETIC("HUD.AButton.Changed"), CVAR_COSMETIC("HUD.AButton.Value"),
+                          gameCube ? Theme::Rgb{ 0, 200, 50 } : Theme::Rgb{ 90, 90, 255 });
+        const ImVec2 center(glyphX + glyph * 0.5f, min.y + height * 0.5f);
+        ctx.dl->AddCircleFilled(center, glyph * 0.5f, Theme::Color(aColor, alpha), 24);
+        ctx.dl->AddCircle(center, glyph * 0.5f, Theme::Color(Theme::kOutline, alpha), 24,
                           std::max(1.0f, 1.5f * ctx.u));
         const float letterSize = glyph * 0.72f;
         const float letterW = TextWidth(ctx, letterSize, "A");
         ctx.dl->AddText(FontForSize(letterSize), letterSize,
-                        ImVec2(glyphCenter.x - letterW * 0.5f, glyphCenter.y - letterSize * 0.5f),
+                        ImVec2(center.x - letterW * 0.5f, center.y - letterSize * 0.5f),
                         Theme::Color(Theme::kTextPrimary, alpha), "A");
-        glyphRight = glyphCenter.x + glyph * 0.5f;
     } else {
-        // The key or pad button that really triggers A (keyboard/mouse, Xbox, PlayStation, Switch).
-        const float x0 = min.x + pad * 0.6f;
-        glyphRight = x0 + Glyphs::Draw(ctx.dl, x0, min.y + height * 0.5f, glyph, Glyphs::Button::A, alpha);
+        // The key or pad button that really triggers it (keyboard/mouse, Xbox, PlayStation, Switch).
+        Glyphs::Draw(ctx.dl, glyphX, min.y + height * 0.5f, glyph, button, alpha);
     }
-    const ImVec2 labelPos(glyphRight + Theme::kSpaceSm * ctx.u, min.y + (height - textSize) * 0.5f);
-    DrawHudText(ctx, textSize, labelPos, Theme::kTextPrimary, alpha, label);
+    DrawHudText(ctx, textSize,
+                ImVec2(glyphX + glyphW + Theme::kSpaceSm * ctx.u, min.y + (height - textSize) * 0.5f),
+                Theme::kTextPrimary, alpha, label);
 }
 
-// Keys or pad buttons next to the classic B and C buttons (not for the N64 look, where they are the buttons).
+// Right end and top of the prompts below the item buttons: right edge of C-Right, just under C-Down.
+ImVec2 PromptAnchor(const DrawCtx& ctx) {
+    const float right = OTRGetDimensionFromRightEdge(R_ITEM_BTN_X(3)) + R_ITEM_BTN_WIDTH(3);
+    const float top = static_cast<float>(R_ITEM_BTN_Y(2) + R_ITEM_BTN_WIDTH(2)) + 4.0f;
+    const Point anchor = Layout::N64ToScreen(ctx.image, right, top);
+    // The Modern item buttons follow the HUD frame, the original ones always stay at the edge of the picture.
+    const float shift = (sVisibleMask & HUD_ITEMS) ? ctx.image.Right() - ctx.frame.Right() : 0.0f;
+    return ImVec2(std::min(anchor.x, ctx.image.Right() - ctx.margin) - shift, anchor.y);
+}
+
+void DrawActionPrompt(const DrawCtx& ctx) {
+    InterfaceContext* interfaceCtx = &gPlayState->interfaceCtx;
+    const char* label = DoActionLabel(interfaceCtx->unk_1F0);
+    const float alpha = interfaceCtx->aAlpha / 255.0f;
+    if (label == nullptr || alpha <= 0.0f) {
+        return;
+    }
+    const ImVec2 anchor = PromptAnchor(ctx);
+    DrawPrompt(ctx, anchor.x, anchor.y, Glyphs::Button::A, label, alpha);
+}
+
+// --- Item buttons -----------------------------------------------------------------------------------------------
+
+// The Modern buttons replace the original discs, icons, counters and label of B and C, and the A disc, which has no
+// use next to the action prompt. The original ones stay where the player asked for something these do not reproduce:
+// N64 prompts (there the discs are the prompts), buttons moved or hidden in the cosmetics editor, items on the D-pad.
+// They also stay in the original pause menu, which moves the items onto them.
+bool ModernItemsWanted(const PlayState* play) {
+    if (play == nullptr || play->pauseCtx.debugState != 0 || Glyphs::IsN64Style() ||
+        CVarGetInteger(CVAR_ENHANCEMENT("DpadEquips"), 0) != 0) {
+        return false;
+    }
+    // The pages of the pause and of the defeat; in the frames before and after them nothing changes yet
+    const uint16_t pause = play->pauseCtx.state;
+    if ((pause >= 4 && pause <= 7) || (pause >= 0xB && pause <= 0x12)) {
+        return false;
+    }
+    static constexpr const char* kMoved[] = {
+        CVAR_COSMETIC("HUD.AButton.PosType"),         CVAR_COSMETIC("HUD.AButton.UseMargins"),
+        CVAR_COSMETIC("HUD.BButton.PosType"),         CVAR_COSMETIC("HUD.BButton.UseMargins"),
+        CVAR_COSMETIC("HUD.CUpButton.PosType"),       CVAR_COSMETIC("HUD.CUpButton.UseMargins"),
+        CVAR_COSMETIC("HUD.CLeftButton.PosType"),     CVAR_COSMETIC("HUD.CLeftButton.UseMargins"),
+        CVAR_COSMETIC("HUD.CDownButton.PosType"),     CVAR_COSMETIC("HUD.CDownButton.UseMargins"),
+        CVAR_COSMETIC("HUD.CRightButton.PosType"),    CVAR_COSMETIC("HUD.CRightButton.UseMargins"),
+    };
+    return std::none_of(std::begin(kMoved), std::end(kMoved),
+                        [](const char* name) { return CVarGetInteger(name, 0) != 0; });
+}
+
+// Bombchu bowling, while the game hands out the bombchus.
+bool IsBowling(PlayState* play) {
+    return play->sceneNum == SCENE_BOMBCHU_BOWLING_ALLEY && Flags_GetSwitch(play, 0x38);
+}
+
+// Counter of an item: same rules as Interface_DrawAmmoCount.
+void ReadAmmo(PlayState* play, bool onB, ItemSlot* slot) {
+    int16_t item = static_cast<int16_t>(slot->item);
+    const bool counted = item == ITEM_STICK || item == ITEM_NUT || item == ITEM_BOMB || item == ITEM_BOW ||
+                         (item >= ITEM_BOW_ARROW_FIRE && item <= ITEM_BOW_ARROW_LIGHT) || item == ITEM_SLINGSHOT ||
+                         item == ITEM_BOMBCHU || item == ITEM_BEAN;
+    if (!GameInteractor_Should(VB_DRAW_AMMO_COUNT, counted, &item)) {
+        return;
+    }
+    if (item >= ITEM_BOW_ARROW_FIRE && item <= ITEM_BOW_ARROW_LIGHT) {
+        item = ITEM_BOW;
+    }
+    const int32_t ammo = AMMO(item);
+    if (onB && gSaveContext.minigameState == 1) {
+        slot->ammo = play->interfaceCtx.hbaAmmo;
+    } else if (onB && play->shootingGalleryStatus > 1) {
+        slot->ammo = play->shootingGalleryStatus - 1;
+    } else if (onB && IsBowling(play)) {
+        slot->ammo = std::max<int32_t>(play->bombchuBowlingStatus, 0);
+    } else {
+        slot->ammo = ammo;
+        slot->full = (item == ITEM_BOW && ammo == CUR_CAPACITY(UPG_QUIVER)) ||
+                     (item == ITEM_BOMB && ammo == CUR_CAPACITY(UPG_BOMB_BAG)) ||
+                     (item == ITEM_SLINGSHOT && ammo == CUR_CAPACITY(UPG_BULLET_BAG)) ||
+                     (item == ITEM_STICK && ammo == CUR_CAPACITY(UPG_STICKS)) ||
+                     (item == ITEM_NUT && ammo == CUR_CAPACITY(UPG_NUTS)) || (item == ITEM_BOMBCHU && ammo == 50) ||
+                     (item == ITEM_BEAN && ammo == 15) || GameInteractor_Should(VB_COLOR_AMMO_GREEN, false, item);
+    }
+}
+
+// Same rules as Interface_Draw and Interface_DrawItemButtons.
+void ReadItems(PlayState* play) {
+    const InterfaceContext* interfaceCtx = &play->interfaceCtx;
+    const Player* player = GET_PLAYER(play);
+    sItems = ItemsState();
+    sItems.discs = !CVarGetInteger(CVAR_ENHANCEMENT("MinimalUI"), 0) || !R_MINIMAP_DISABLED;
+
+    // On B only these have a counter; with Minimal UI nothing else is shown there.
+    const bool countedB =
+        (player->stateFlags1 & PLAYER_STATE1_ON_HORSE) || play->shootingGalleryStatus > 1 || IsBowling(play);
+    const int32_t alphas[] = { interfaceCtx->bAlpha, interfaceCtx->cLeftAlpha, interfaceCtx->cDownAlpha,
+                               interfaceCtx->cRightAlpha };
+    for (int i = 0; i < 4; i++) {
+        ItemSlot& slot = sItems.slots[i];
+        const int32_t item = gSaveContext.equips.buttonItems[i];
+        slot.alpha = std::clamp(alphas[i] / 255.0f, 0.0f, 1.0f);
+        if (i == 0 ? (item == ITEM_NONE || (!sItems.discs && !countedB)) : item >= 0xF0) {
+            continue;
+        }
+        slot.item = item;
+        if (i != 0 || countedB) {
+            ReadAmmo(play, i == 0, &slot);
+        }
+    }
+    if (interfaceCtx->unk_1FA != 0) {
+        sItems.bLabel = DoActionLabel(interfaceCtx->unk_1FC);
+    }
+
+    if (sItems.discs && interfaceCtx->naviCalling && play->csCtx.state == CS_STATE_IDLE) {
+        const uint16_t mode = gSaveContext.hudVisibilityMode;
+        int32_t alpha = interfaceCtx->healthAlpha;
+        if (mode == 1 || mode == 2 || mode == 5) {
+            alpha = 0;
+        } else if ((player->stateFlags1 & PLAYER_STATE1_CLIMBING_LADDER) || Player_GetEnvironmentalHazard(play) == 4 ||
+                   (player->stateFlags2 & PLAYER_STATE2_CRAWLING)) {
+            alpha = 70;
+        }
+        sItems.naviAlpha = std::clamp(alpha / 255.0f, 0.0f, 1.0f);
+    }
+}
+
+struct ItemPlace {
+    ImVec2 center;
+    float radius;
+};
+
+// The original places, except for B: it moves next to C-Left, as far from it as C-Right, now that no A disc is between
+// them.
+ItemPlace PlaceOfItem(const DrawCtx& ctx, int index) {
+    constexpr float kBShift = 22.0f;
+    const float half = R_ITEM_BTN_WIDTH(index) * 0.5f;
+    const float x = OTRGetDimensionFromRightEdge(R_ITEM_BTN_X(index)) + (index == 0 ? kBShift : 0.0f);
+    const float y = static_cast<float>(R_ITEM_BTN_Y(index)) + half;
+    const Point center = Layout::N64ToScreen(ctx.image, x + half, y);
+    const Point edge = Layout::N64ToScreen(ctx.image, x, y);
+    return { ImVec2(center.x - (ctx.image.Right() - ctx.frame.Right()), center.y), center.x - edge.x };
+}
+
+// Counter on the lower edge of a button.
+void DrawAmmo(const DrawCtx& ctx, const ItemPlace& place, const ItemSlot& slot) {
+    char text[12];
+    snprintf(text, sizeof(text), "%d", static_cast<int>(slot.ammo));
+    const float size = std::min(Theme::kSmallTextSize * ctx.u, place.radius * 0.55f);
+    const float width = TextWidth(ctx, size, text) + size * 0.7f;
+    const float height = size * 1.12f;
+    const ImVec2 min(place.center.x - width * 0.5f, place.center.y + place.radius * 0.82f - height * 0.5f);
+    ctx.dl->AddRectFilled(min, ImVec2(min.x + width, min.y + height),
+                          Theme::Color(Theme::kBackground, slot.alpha * 0.9f), height * 0.5f);
+    const Theme::Rgb color = slot.ammo == 0 ? Theme::kTextSecondary
+                             : slot.full    ? Theme::kWalletFull
+                                            : Theme::kTextPrimary;
+    DrawHudText(ctx, size, ImVec2(min.x + size * 0.35f, min.y + (height - size) * 0.5f), color,
+                slot.alpha * (slot.ammo == 0 ? 0.7f : 1.0f), text);
+}
+
+void DrawItemButtons(const DrawCtx& ctx) {
+    static constexpr Glyphs::Button kButtons[4] = { Glyphs::Button::B, Glyphs::Button::CLeft, Glyphs::Button::CDown,
+                                                    Glyphs::Button::CRight };
+    // The key sits on the outer side, so that the one of C-Left does not cover C-Down.
+    static constexpr float kKeySide[4] = { 0.74f, -0.74f, 0.74f, 0.74f };
+    const bool gameCube = CVarGetInteger(CVAR_COSMETIC("DefaultColorScheme"), COLORSCHEME_N64) == COLORSCHEME_GAMECUBE;
+    const Theme::Rgb allC =
+        CosmeticColor(CVAR_COSMETIC("HUD.CButtons.Changed"), CVAR_COSMETIC("HUD.CButtons.Value"), { 255, 160, 0 });
+    const Theme::Rgb colors[4] = {
+        CosmeticColor(CVAR_COSMETIC("HUD.BButton.Changed"), CVAR_COSMETIC("HUD.BButton.Value"),
+                      gameCube ? Theme::Rgb{ 255, 30, 30 } : Theme::Rgb{ 0, 150, 0 }),
+        CosmeticColor(CVAR_COSMETIC("HUD.CLeftButton.Changed"), CVAR_COSMETIC("HUD.CLeftButton.Value"), allC),
+        CosmeticColor(CVAR_COSMETIC("HUD.CDownButton.Changed"), CVAR_COSMETIC("HUD.CDownButton.Value"), allC),
+        CosmeticColor(CVAR_COSMETIC("HUD.CRightButton.Changed"), CVAR_COSMETIC("HUD.CRightButton.Value"), allC),
+    };
+
+    for (int i = 0; i < 4; i++) {
+        const ItemSlot& slot = sItems.slots[i];
+        if (slot.alpha <= 0.0f || (i == 0 && sItems.bLabel != nullptr)) {
+            continue;
+        }
+        const ItemPlace place = PlaceOfItem(ctx, i);
+        const ImVec2 c = place.center;
+        const float r = place.radius;
+        const bool empty = slot.item == ITEM_NONE;
+        if (sItems.discs) {
+            const float line = std::max(1.5f, r * 0.05f);
+            const float fill = ctx.panelOpacity * (empty ? 0.6f : 1.0f);
+            ctx.dl->AddCircleFilled(c, r, Theme::Color(Theme::kPanel, slot.alpha * fill), 48);
+            ctx.dl->AddCircle(c, r - line * 0.5f,
+                              Theme::Color(Theme::Mix(colors[i], Theme::kTextSecondary, 0.35f),
+                                           slot.alpha * (empty ? 0.35f : 0.9f)),
+                              48, line);
+        }
+        if (empty) {
+            continue;
+        }
+        if (ImTextureID icon = Pause::detail::ItemIconTexture(slot.item)) {
+            const float half = r * 0.84f;
+            const int a = static_cast<int>(slot.alpha * (slot.ammo == 0 ? 0.5f : 1.0f) * 255.0f + 0.5f);
+            ctx.dl->AddImage(icon, ImVec2(c.x - half, c.y - half), ImVec2(c.x + half, c.y + half), ImVec2(0, 0),
+                             ImVec2(1, 1), IM_COL32(255, 255, 255, a));
+        }
+        if (slot.ammo >= 0) {
+            DrawAmmo(ctx, place, slot);
+        }
+        const float key = std::min(32.0f * ctx.u, r * 0.62f);
+        Glyphs::Draw(ctx.dl, c.x + kKeySide[i] * r - Glyphs::Width(kButtons[i], key) * 0.5f, c.y + r * 0.74f, key,
+                     kButtons[i], slot.alpha);
+    }
+
+    if (sItems.bLabel != nullptr && sItems.slots[0].alpha > 0.0f) {
+        // The other buttons are hidden meanwhile: the prompt takes the corner.
+        const ItemPlace last = PlaceOfItem(ctx, 3);
+        DrawPrompt(ctx, last.center.x + last.radius, PlaceOfItem(ctx, 0).center.y - PromptHeight(ctx) * 0.5f,
+                   Glyphs::Button::B, sItems.bLabel, sItems.slots[0].alpha);
+    }
+    if (sItems.naviAlpha > 0.0f) {
+        // The original button blinks; here the border of the prompt glows.
+        const float glow = ctx.reducedMotion ? 0.8f : 0.55f + 0.4f * std::sin(static_cast<float>(ctx.time) * 5.0f);
+        const ImVec2 anchor = PromptAnchor(ctx);
+        DrawPrompt(ctx, anchor.x, anchor.y + PromptHeight(ctx) + Theme::kSpaceSm * ctx.u, Glyphs::Button::CUp, "Navi",
+                   sItems.naviAlpha, glow);
+    }
+}
+
+// Keys or pad buttons next to the original B and C buttons (not for the N64 look, where they are the buttons).
 void DrawButtonKeys(const DrawCtx& ctx) {
     if (Glyphs::IsN64Style()) {
         return;
@@ -556,9 +807,104 @@ void DrawButtonKeys(const DrawCtx& ctx) {
         }
         const float left = OTRGetDimensionFromRightEdge(R_ITEM_BTN_X(b.index));
         const float size = static_cast<float>(R_ITEM_BTN_WIDTH(b.index));
-        const Point corner = Layout::N64ToScreen(ctx.image, left + size, static_cast<float>(R_ITEM_BTN_Y(b.index)) + size);
+        const float bottom = static_cast<float>(R_ITEM_BTN_Y(b.index)) + size;
+        const Point corner = Layout::N64ToScreen(ctx.image, left + size, bottom);
         const float w = Glyphs::Width(b.button, h);
         Glyphs::Draw(ctx.dl, corner.x - w * 0.55f, corner.y - h * 0.3f, h, b.button, alpha);
+    }
+}
+
+// --- Timer, score and carrots -------------------------------------------------------------------------------------
+
+float CounterPanelHeight(const DrawCtx& ctx) {
+    return (Theme::kTextSize * 1.05f + Theme::kPanelPadding * 1.2f) * ctx.u;
+}
+
+float CounterPanelWidth(const DrawCtx& ctx, float iconW, const char* text) {
+    return iconW + TextWidth(ctx, Theme::kTextSize * ctx.u, text) +
+           (Theme::kPanelPadding * 2.0f + Theme::kSpaceSm) * ctx.u;
+}
+
+// A panel with room for an icon and a text next to it, starting at `min`. Returns the centre of the icon.
+ImVec2 DrawCounterPanel(const DrawCtx& ctx, ImVec2 min, float iconW, const char* text, Theme::Rgb color, float alpha) {
+    const float pad = Theme::kPanelPadding * ctx.u;
+    const float textSize = Theme::kTextSize * ctx.u;
+    const float height = CounterPanelHeight(ctx);
+    DrawPanel(ctx, min, ImVec2(min.x + CounterPanelWidth(ctx, iconW, text), min.y + height), alpha);
+    DrawHudText(ctx, textSize,
+                ImVec2(min.x + pad + iconW + Theme::kSpaceSm * ctx.u, min.y + (height - textSize) * 0.5f), color,
+                alpha, text);
+    return ImVec2(min.x + pad + iconW * 0.5f, min.y + height * 0.5f);
+}
+
+void DrawTimer(const DrawCtx& ctx, const HeartsLayout& hearts) {
+    char text[16];
+    snprintf(text, sizeof(text), "%d:%02d", static_cast<int>(sClock.seconds / 60),
+             static_cast<int>(sClock.seconds % 60));
+    const Theme::Rgb color = sClock.late  ? Theme::kTimeLow
+                             : sClock.sub ? Theme::kMagicPreview
+                                          : Theme::kTextPrimary;
+    const float size = Theme::kTextSize * ctx.u * 0.92f;
+
+    // Same way as the original one: from the middle of the picture to its place below the hearts and the magic.
+    constexpr float kStartX = 140.0f;
+    constexpr float kRestX = 26.0f;
+    const float way = ctx.reducedMotion ? 1.0f : std::clamp((kStartX - sClock.x) / (kStartX - kRestX), 0.0f, 1.0f);
+    const float pad = Theme::kPanelPadding * ctx.u;
+    const float space = Theme::kSpaceSm * ctx.u;
+    float restY = hearts.origin.y + hearts.height + pad + space;
+    if (gSaveContext.magicCapacity > 0) {
+        const float extra = std::max(0.0f, (Theme::kSmallTextSize - Theme::kMagicHeight) * 0.5f * ctx.u);
+        restY += pad * 2.0f + Theme::kMagicHeight * ctx.u + extra * 2.0f + space;
+    }
+    const float restX = ctx.frame.x + ctx.margin;
+    const float startX = ctx.image.x + (ctx.image.w - CounterPanelWidth(ctx, size, text)) * 0.5f;
+    const float startY = ctx.image.y + ctx.image.h * (80.0f / 240.0f);
+    const ImVec2 min(startX + (restX - startX) * way, startY + (restY - startY) * way);
+    const ImVec2 c = DrawCounterPanel(ctx, min, size, text, color, 1.0f);
+
+    // Clock face: the long hand turns once a minute.
+    const float r = size * 0.5f;
+    const float line = std::max(1.5f, size * 0.1f);
+    const ImU32 ink = Theme::Color(color, 1.0f);
+    const float turn = static_cast<float>(sClock.seconds % 60) / 60.0f * 6.2832f;
+    ctx.dl->AddCircle(c, r - line * 0.5f, ink, 28, line);
+    ctx.dl->AddLine(c, ImVec2(c.x + std::sin(turn) * r * 0.62f, c.y - std::cos(turn) * r * 0.62f), ink, line * 0.9f);
+    ctx.dl->AddLine(c, ImVec2(c.x + r * 0.36f, c.y), ink, line * 0.9f);
+}
+
+void DrawArcheryScore(const DrawCtx& ctx) {
+    const float alpha = gPlayState->interfaceCtx.bAlpha / 255.0f;
+    if (alpha <= 0.0f) {
+        return;
+    }
+    char text[16];
+    snprintf(text, sizeof(text), "%d", static_cast<int>(gSaveContext.minigameScore));
+    const Point at = Layout::N64ToScreen(ctx.image, OTRGetDimensionFromRightEdge(WREG(32) + 28.0f), ZREG(15) - 2.0f);
+    const float size = Theme::kTextSize * ctx.u * 0.92f;
+    const ImVec2 c = DrawCounterPanel(ctx, ImVec2(at.x - (ctx.image.Right() - ctx.frame.Right()), at.y), size, text,
+                                      Theme::kTextPrimary, std::min(alpha, 1.0f));
+    // Target
+    ctx.dl->AddCircleFilled(c, size * 0.5f, Theme::Color(Theme::kHealth, alpha), 28);
+    ctx.dl->AddCircleFilled(c, size * 0.34f, Theme::Color(Theme::kTextPrimary, alpha), 24);
+    ctx.dl->AddCircleFilled(c, size * 0.18f, Theme::Color(Theme::kHealth, alpha), 20);
+}
+
+// Carrots of the horse: the ones already used are dark.
+void DrawCarrots(const DrawCtx& ctx) {
+    const InterfaceContext* interfaceCtx = &gPlayState->interfaceCtx;
+    const float alpha = std::clamp(interfaceCtx->aAlpha / 255.0f, 0.0f, 1.0f);
+    ImTextureID icon = Pause::detail::CarrotTexture();
+    if (alpha <= 0.0f || icon == nullptr) {
+        return;
+    }
+    for (int i = 0; i < 6; i++) {
+        const Point a = Layout::N64ToScreen(ctx.image, ZREG(14) + i * 16.0f, ZREG(15));
+        const Point b = Layout::N64ToScreen(ctx.image, ZREG(14) + (i + 1) * 16.0f, ZREG(15) + 16.0f);
+        const bool left = i < interfaceCtx->numHorseBoosts;
+        const int light = left ? 255 : 40;
+        ctx.dl->AddImage(icon, ImVec2(a.x, a.y), ImVec2(b.x, b.y), ImVec2(0, 0), ImVec2(1, 1),
+                         IM_COL32(light, light, light, static_cast<int>(alpha * (left ? 255.0f : 150.0f))));
     }
 }
 
@@ -601,8 +947,23 @@ void RegisterModernHud() {
         sVisibleMask |= HUD_ACTION;
         *should = false;
     });
-    // Only records that the classic buttons are on screen (they stay original).
-    COND_VB_SHOULD(VB_RENDER_ITEM_BUTTONS, prompts, { sVisibleMask |= HUD_BUTTONS; });
+    COND_VB_SHOULD(VB_DRAW_EPONA_BOOST_CARROTS, counters, {
+        // The cheat that never uses them up hides them; the cosmetics editor may have moved them
+        if (!CVarGetInteger(CVAR_CHEAT("InfiniteEponaBoost"), 0) &&
+            !CVarGetInteger(CVAR_COSMETIC("HUD.Carrots.PosType"), 0)) {
+            sVisibleMask |= HUD_CARROTS;
+            *should = false;
+        }
+    });
+    // Not in the pages of the pause, which show (or hide) the original buttons themselves.
+    COND_VB_SHOULD(VB_RENDER_ITEM_BUTTONS, prompts, {
+        sVisibleMask |= HUD_BUTTONS;
+        if (ModernItemsWanted(gPlayState)) {
+            sVisibleMask |= HUD_ITEMS;
+            ReadItems(gPlayState);
+            *should = false;
+        }
+    });
 }
 
 static RegisterShipInitFunc initFunc(RegisterModernHud,
@@ -628,12 +989,16 @@ void HudWindow::Draw() {
 
     DrawCtx ctx;
     ctx.image = image;
-    ctx.frame = Layout::ComputeHudFrame(image, CVarGetInteger(CVAR_MODERN_HUD_ULTRAWIDE_FULL, 0) != 0);
+    ctx.frame = Layout::ComputeHudFrame(image, CVarGetInteger(CVAR_MODERN_HUD_ULTRAWIDE_FULL, 1) != 0);
     ctx.u = Layout::ComputeUnit(ctx.frame, GetUiScale());
     ctx.margin = Layout::ComputeSafeMargin(ctx.frame);
-    // Left edge of the classic B/A/C cluster (B button, right-anchored like Interface_DrawItemButtons).
-    const Point buttonsLeft = Layout::N64ToScreen(image, OTRGetDimensionFromRightEdge(R_ITEM_BTN_X(0)), 0.0f);
-    ctx.topRightLimit = std::min(ctx.frame.Right() - ctx.margin, buttonsLeft.x - ctx.margin * 0.5f);
+    // Left edge of the item buttons (B, right-anchored like Interface_DrawItemButtons).
+    float buttonsLeft = Layout::N64ToScreen(image, OTRGetDimensionFromRightEdge(R_ITEM_BTN_X(0)), 0.0f).x;
+    if (sVisibleMask & HUD_ITEMS) {
+        const ItemPlace b = PlaceOfItem(ctx, 0);
+        buttonsLeft = b.center.x - b.radius;
+    }
+    ctx.topRightLimit = std::min(ctx.frame.Right() - ctx.margin, buttonsLeft - ctx.margin * 0.5f);
     ctx.panelOpacity = GetPanelOpacity();
     ctx.reducedMotion = IsReducedMotion();
     ctx.showValues = CVarGetInteger(CVAR_MODERN_HUD_SHOW_VALUES, 0) != 0;
@@ -652,10 +1017,21 @@ void HudWindow::Draw() {
     if ((sVisibleMask & HUD_RUPEES) || showKeys) {
         DrawCounters(ctx, (sVisibleMask & HUD_RUPEES) != 0, showKeys);
     }
+    if (sVisibleMask & HUD_TIMER) {
+        DrawTimer(ctx, hearts);
+    }
+    if (sVisibleMask & HUD_SCORE) {
+        DrawArcheryScore(ctx);
+    }
+    if (sVisibleMask & HUD_CARROTS) {
+        DrawCarrots(ctx);
+    }
     if (sVisibleMask & HUD_ACTION) {
         DrawActionPrompt(ctx);
     }
-    if (sVisibleMask & HUD_BUTTONS) {
+    if (sVisibleMask & HUD_ITEMS) {
+        DrawItemButtons(ctx);
+    } else if (sVisibleMask & HUD_BUTTONS) {
         DrawButtonKeys(ctx);
     }
 
@@ -663,3 +1039,48 @@ void HudWindow::Draw() {
 }
 
 } // namespace Modern
+
+using namespace Modern;
+
+namespace {
+
+// The counters are Modern and this one is where the original HUD puts it.
+bool CounterWanted(const char* place, const char* margins) {
+    return IsModernMode() && CVarGetInteger(CVAR_MODERN_HUD_COUNTERS, 1) != 0 && CVarGetInteger(place, 0) == 0 &&
+           CVarGetInteger(margins, 0) == 0;
+}
+
+} // namespace
+
+extern "C" bool ModernHud_Timer(int32_t timerId) {
+    if (!CounterWanted(CVAR_COSMETIC("HUD.Timers.PosType"), CVAR_COSMETIC("HUD.Timers.UseMargins"))) {
+        return false;
+    }
+    ClockState clock;
+    clock.x = gSaveContext.timerX[timerId];
+    clock.sub = gSaveContext.timerState == TIMER_STATE_OFF;
+    clock.seconds = std::max<int32_t>(clock.sub ? gSaveContext.subTimerSeconds : gSaveContext.timerSeconds, 0);
+    clock.late = clock.seconds < 10 && (clock.sub ? gSaveContext.subTimerState <= SUBTIMER_STATE_RESPAWN
+                                                  : gSaveContext.timerState <= TIMER_STATE_STOP);
+    sClock = clock;
+    sVisibleMask |= HUD_TIMER;
+    return true;
+}
+
+extern "C" int16_t ModernHud_MinimapMargin(void) {
+    if (!IsModernMode() || CVarGetInteger(CVAR_MODERN_HUD_ULTRAWIDE_FULL, 1) != 0 ||
+        CVarGetInteger(CVAR_COSMETIC("HUD.Minimap.PosType"), 0) != 0) {
+        return 0;
+    }
+    const float right = OTRGetDimensionFromRightEdge(SCREEN_WIDTH);
+    const Rect picture = { 0.0f, 0.0f, (right - SCREEN_WIDTH * 0.5f) * 2.0f, SCREEN_HEIGHT };
+    return static_cast<int16_t>(Layout::ComputeHudFrame(picture, false).Right() - picture.Right());
+}
+
+extern "C" bool ModernHud_ArcheryScore(void) {
+    if (!CounterWanted(CVAR_COSMETIC("HUD.ArcheryScore.PosType"), CVAR_COSMETIC("HUD.ArcheryScore.UseMargins"))) {
+        return false;
+    }
+    sVisibleMask |= HUD_SCORE;
+    return true;
+}

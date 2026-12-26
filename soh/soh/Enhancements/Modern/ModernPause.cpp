@@ -42,6 +42,9 @@ std::shared_ptr<Fast::Fast3dGui> Gui() {
 }
 
 ImTextureID ItemTexture(int32_t itemId) {
+    if (ImTextureID rebuilt = ItemIconTexture(itemId)) {
+        return rebuilt;
+    }
     const char* name = GetTextureForItemId(static_cast<uint32_t>(itemId));
     auto gui = Gui();
     if (name == nullptr || gui == nullptr) {
@@ -198,8 +201,9 @@ void DrawDim(ImDrawList* dl, const PauseLayout& L) {
                       Theme::Color(Theme::kBackground, L.alpha * 0.6f));
 }
 
+constexpr Str kPageNames[4] = { Str::PauseTabItems, Str::PauseTabMap, Str::PauseTabQuest, Str::PauseTabEquipment };
+
 void DrawTabs(ImDrawList* dl, const PauseLayout& L, int pageIndex, int specialPos) {
-    const Str labels[4] = { Str::PauseTabItems, Str::PauseTabMap, Str::PauseTabQuest, Str::PauseTabEquipment };
     const float u = L.u;
     const float glyph = 38.0f * u;
     const float left = L.frame.x + L.m;
@@ -239,7 +243,7 @@ void DrawTabs(ImDrawList* dl, const PauseLayout& L, int pageIndex, int specialPo
             dl->AddRectFilled(ImVec2(min.x + 12.0f * u, max.y - 5.0f * u), ImVec2(max.x - 12.0f * u, max.y),
                               Theme::Color(Theme::kAccent, L.alpha), 3.0f * u);
         }
-        const char* label = Tr(labels[i]);
+        const char* label = Tr(kPageNames[i]);
         float ts = 28.0f * u;
         while (ts > 14.0f * u && TextWidth(ts, label) > tabW - 16.0f * u) {
             ts -= 1.0f * u;
@@ -341,6 +345,23 @@ void DrawDetail(ImDrawList* dl, const PauseLayout& L, ImVec2 min, ImVec2 max, in
     }
 }
 
+// With the cursor on the arrow at the side of the page the empty panel names the page behind it.
+void DrawPageHint(ImDrawList* dl, const PauseLayout& L, ImVec2 min, ImVec2 max, const PauseContext* pauseCtx) {
+    const bool previous = pauseCtx->cursorSpecialPos == PAUSE_CURSOR_PAGE_LEFT;
+    if (!previous && pauseCtx->cursorSpecialPos != PAUSE_CURSOR_PAGE_RIGHT) {
+        return;
+    }
+    const float u = L.u;
+    const char* line = Tr(previous ? Str::PausePagePrevious : Str::PausePageNext);
+    const char* name = Tr(kPageNames[(pauseCtx->pageIndex + (previous ? 3 : 1)) % 4]);
+    const float ls = 26.0f * u;
+    const float ns = 38.0f * u;
+    const float y = (min.y + max.y - ls - ns - 10.0f * u) * 0.5f;
+    Text(dl, ls, ImVec2((min.x + max.x - TextWidth(ls, line)) * 0.5f, y), Theme::kTextSecondary, L.alpha, line);
+    Text(dl, ns, ImVec2((min.x + max.x - TextWidth(ns, name)) * 0.5f, y + ls + 10.0f * u), Theme::kTextPrimary,
+         L.alpha, name);
+}
+
 // --- Items page --------------------------------------------------------------------------------------------------
 
 void DrawItemsPage(ImDrawList* dl, const PauseLayout& L, const PauseContext* pauseCtx) {
@@ -395,7 +416,13 @@ void DrawItemsPage(ImDrawList* dl, const PauseLayout& L, const PauseContext* pau
         }
         const ImVec2 min(left + (slot % cols) * (tile + gap), L.contentTop + (slot / cols) * (tile + gap));
         const float d = tile * 0.3f;
-        CBadge(dl, ImVec2(min.x + d * 0.55f, min.y + d * 0.55f), d, c, L.alpha);
+        if (Glyphs::IsN64Style()) {
+            CBadge(dl, ImVec2(min.x + d * 0.55f, min.y + d * 0.55f), d, c, L.alpha);
+        } else {
+            static constexpr Glyphs::Button kItemButtons[3] = { Glyphs::Button::CLeft, Glyphs::Button::CDown,
+                                                                Glyphs::Button::CRight };
+            Glyphs::Draw(dl, min.x + d * 0.08f, min.y + d * 0.58f, d, kItemButtons[c], L.alpha);
+        }
     }
 
     const float detailLeft = left + cols * tile + (cols - 1) * gap + 28.0f * u;
@@ -405,6 +432,7 @@ void DrawItemsPage(ImDrawList* dl, const PauseLayout& L, const PauseContext* pau
         const int32_t item = cursorOnGrid ? pauseCtx->cursorItem[PAUSE_ITEM] : PAUSE_ITEM_NONE;
         DrawDetail(dl, L, dmin, dmax, item, item != PAUSE_ITEM_NONE ? Tr(Str::PauseAssignLine) : nullptr,
                    Theme::kAccent);
+        DrawPageHint(dl, L, dmin, dmax, pauseCtx);
     }
 }
 
@@ -502,6 +530,7 @@ void DrawEquipmentPage(ImDrawList* dl, const PauseLayout& L, const PauseContext*
             stateColor = equipped ? Theme::kWalletFull : Theme::kAccent;
         }
         DrawDetail(dl, L, dmin, dmax, item, state, stateColor);
+        DrawPageHint(dl, L, dmin, dmax, pauseCtx);
     }
 }
 
@@ -808,6 +837,7 @@ void DrawQuestPage(ImDrawList* dl, const PauseLayout& L, const PauseContext* pau
     const ImVec2 dmax(L.frame.Right() - L.m, L.contentTop + kQuestHeight * s);
     if (dmax.x - dmin.x > 160.0f * u && dmax.y - dmin.y > 160.0f * u) {
         DrawQuestDetail(dl, L, dmin, dmax, pauseCtx);
+        DrawPageHint(dl, L, dmin, dmax, pauseCtx);
     }
 }
 
@@ -1002,6 +1032,9 @@ void Draw(ImDrawList* dl, const Rect& image) {
     // Page shown and its motion: the original rotates the page cube while opening/closing (pauseCtx->alpha
     // ramps) and over 16 frames when switching pages (unk_1EA 0..64, pageIndex changes at the end).
     int32_t page = pauseCtx->pageIndex;
+    if (pauseCtx->state == 4 || pauseCtx->state == 5) {
+        page = SwitchDestination(pauseCtx); // opening: pageIndex is the neighbour the cube starts from
+    }
     float contentAlpha = 1.0f;
     float offsetX = 0.0f;
     const float offsetY = L.reducedMotion ? 0.0f : (1.0f - L.alpha) * 40.0f * L.u;

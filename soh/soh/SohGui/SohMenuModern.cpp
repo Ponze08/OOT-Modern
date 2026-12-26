@@ -309,7 +309,8 @@ void SohMenu::AddMenuModern() {
     AddWidget(path, "Modern HUD Full Width on Ultrawide", WIDGET_CVAR_CHECKBOX)
         .CVar(CVAR_MODERN_HUD_ULTRAWIDE_FULL)
         .RaceDisable(false)
-        .PreFunc(LocalizedModernOnly(Str::HudUltrawideFull, Str::HudUltrawideFullTooltip));
+        .PreFunc(LocalizedModernOnly(Str::HudUltrawideFull, Str::HudUltrawideFullTooltip))
+        .Options(CheckboxOptions().DefaultValue(true));
 
     // Controls
     path.column = SECTION_COLUMN_3;

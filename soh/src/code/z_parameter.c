@@ -8,6 +8,7 @@
 #include "soh/Enhancements/gameplaystats.h"
 #include "soh/Enhancements/custom-message/CustomMessageInterfaceAddon.h"
 #include "soh/Enhancements/cosmetics/cosmeticsTypes.h"
+#include "soh/Enhancements/Modern/ModernHud.h"
 #include "soh/ShipUtils.h"
 
 #include <string.h>
@@ -5868,7 +5869,7 @@ void Interface_Draw(PlayState* play) {
                                                 (CarrotsPosY + 16) << 2, G_TX_RENDERTILE, 0, 0, 1 << 10, 1 << 10);
                     }
                 }
-            } else {
+            } else if (!ModernHud_ArcheryScore()) { // SOH [OOT Modern] The Modern HUD draws its own
                 // Score for the Horseback Archery
                 s32 X_Margins_Archery;
                 if (CVarGetInteger(CVAR_COSMETIC("HUD.ArcheryScore.UseMargins"), 0) != 0) {
@@ -6302,8 +6303,10 @@ void Interface_Draw(PlayState* play) {
                     break;
             }
 
-            if (((gSaveContext.timerState != TIMER_STATE_OFF) && (gSaveContext.timerState != TIMER_STATE_STOP)) ||
-                (gSaveContext.subTimerState != SUBTIMER_STATE_OFF)) {
+            // SOH [OOT Modern] The Modern HUD draws its own clock
+            if ((((gSaveContext.timerState != TIMER_STATE_OFF) && (gSaveContext.timerState != TIMER_STATE_STOP)) ||
+                 (gSaveContext.subTimerState != SUBTIMER_STATE_OFF)) &&
+                !ModernHud_Timer(timerId)) {
                 timerDigits[0] = timerDigits[1] = svar2 = timerDigits[3] = 0;
                 timerDigits[2] = 10; // digit 10 is used as ':' (colon)
 

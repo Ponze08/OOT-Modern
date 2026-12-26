@@ -37,6 +37,10 @@ float Width(Button button, float height);
 // Draws the prompt with its left edge at `x`, vertically centred on `centerY`. Returns its width.
 float Draw(ImDrawList* dl, float x, float centerY, float height, Button button, float alpha);
 
+// A key of the computer keyboard by its scancode, e.g. 28 for Enter.
+float KeyWidth(int scancode, float height);
+float DrawKey(ImDrawList* dl, float x, float centerY, float height, int scancode, float alpha);
+
 // True when prompts use the original N64 look (Classic-like discs).
 bool IsN64Style();
 
