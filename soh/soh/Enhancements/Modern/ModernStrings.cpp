@@ -36,13 +36,13 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
     { "OOT Modern", "OOT Modern" },
     { "Interface", "Interfaccia" },
     { "Interface Mode", "Modalit" A_GRAVE " interfaccia" },
-    { "Classic keeps the original interface exactly as it is.\n"
-      "Modern brings the new HUD, menus and dialogue boxes.\n"
-      "You can switch back to Classic at any time.",
-      "Classica mantiene l'interfaccia originale senza modifiche.\n"
-      "Moderna porta il nuovo HUD, i nuovi menu e i nuovi riquadri dei dialoghi.\n"
-      "Puoi tornare a Classica in qualsiasi momento." },
-    { "Classic", "Classica" },
+    { "Nintendo 64 is the interface of the original game, drawn sharp when the HD pictures are available.\n"
+      "Modern replaces HUD, menus and dialogue boxes with a new design.\n"
+      "You can switch at any time.",
+      "Nintendo 64 " E_GRAVE " l'interfaccia del gioco originale, disegnata nitida quando ci sono le immagini HD.\n"
+      "Moderna sostituisce HUD, menu e riquadri dei dialoghi con un nuovo disegno.\n"
+      "Puoi cambiare in qualsiasi momento." },
+    { "Nintendo 64", "Nintendo 64" },
     { "Modern", "Moderna" },
     { "Interface Scale", "Scala interfaccia" },
     { "Size of the Modern HUD, relative to the game view (75% - 200%).",
@@ -86,8 +86,7 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
     { "When off, the Modern HUD stays inside a centered 16:9 area on ultrawide screens.",
       "Se disattivato, su schermi ultrawide l'HUD Moderno resta in un'area 16:9 centrata." },
     { "Status", "Stato" },
-    { "Classic interface active: the original HUD is unchanged.",
-      "Interfaccia Classica attiva: l'HUD originale non " E_GRAVE " modificato." },
+    { "Nintendo 64 interface active.", "Interfaccia Nintendo 64 attiva." },
     { "Modern HUD active.", "HUD Moderno attivo." },
     { "No game loaded: the HUD appears once a save file is in play.",
       "Nessuna partita caricata: l'HUD compare quando un salvataggio " E_GRAVE " in gioco." },
@@ -155,6 +154,18 @@ constexpr std::array<Entry, kStrCount> kStrings = { {
     { "Sharp Textures", "Texture nitide" },
     { "Mipmaps and 16x anisotropic filtering: distant and slanted surfaces stay clean instead of shimmering.",
       "Mipmap e filtro anisotropico 16x: le superfici lontane e inclinate restano pulite invece di sfarfallare." },
+    { "HD Pictures", "Immagini HD" },
+    { "The game's own pictures (characters, places, menus, letters) redrawn in high resolution.\n"
+      "They are made on your computer from your copy of the game with scripts/build-hd.ps1.",
+      "Le immagini del gioco (personaggi, luoghi, menu, lettere) ridisegnate in alta risoluzione.\n"
+      "Si creano sul tuo computer dalla tua copia del gioco con scripts/build-hd.ps1." },
+    { "Needs Sharp Textures and the file made by scripts/build-hd.ps1.",
+      "Richiede Texture nitide e il file creato da scripts/build-hd.ps1." },
+    { "Rounded Models", "Modelli arrotondati" },
+    { "Characters and objects follow the curves of their shapes instead of showing straight edges.\n"
+      "The original models and animations are kept.",
+      "Personaggi e oggetti seguono le curve delle loro forme invece di mostrare bordi spigolosi.\n"
+      "Modelli e animazioni restano quelli originali." },
     { "Not available with the current renderer (use Direct3D 11 in Settings > Graphics).",
       "Non disponibile con il renderer attuale (usa Direct3D 11 in Settings > Graphics)." },
     { "Available with Modern Lighting.", "Disponibile con l'illuminazione moderna." },

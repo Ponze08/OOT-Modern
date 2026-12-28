@@ -33,6 +33,12 @@
 #define CVAR_MODERN_RENDER_AO CVAR_MODERN("Render.AO")
 #define CVAR_MODERN_RENDER_RELIEF CVAR_MODERN("Render.Relief")
 #define CVAR_MODERN_RENDER_TEXTURES CVAR_MODERN("Render.Textures")
+// Pictures redrawn on the player's computer (scripts/hd): used with the sharp textures when the file is there
+#define CVAR_MODERN_RENDER_HD CVAR_MODERN("Render.HdPictures")
+// Development only (not in the menu): writes the pictures without a redrawn version to hd-missing.bin
+#define CVAR_MODERN_RENDER_COLLECT CVAR_MODERN("Render.CollectPictures")
+// Smooth outlines of characters and objects
+#define CVAR_MODERN_RENDER_ROUNDING CVAR_MODERN("Render.Rounding")
 #define CVAR_MODERN_RENDER_GRASS CVAR_MODERN("Render.Grass")
 #define CVAR_MODERN_RENDER_SKY CVAR_MODERN("Render.Sky")
 #define CVAR_MODERN_RENDER_FOLIAGE CVAR_MODERN("Render.Foliage")
@@ -52,8 +58,8 @@
 namespace Modern {
 
 enum class UiMode : int32_t {
-    Classic = 0,
-    Modern = 1,
+    Classic = 0, // the Nintendo 64 interface, with its pictures redrawn in high resolution when available (default)
+    Modern = 1,  // the overlay interface
 };
 
 enum class LanguageSetting : int32_t {
@@ -69,7 +75,7 @@ constexpr float kPanelOpacityDefault = 0.6f;
 
 // Every CVar owned by OOT Modern, used by "restore defaults" and ShipInit update paths (the input backups are
 // consumed by Input::ApplyScheme(Classic) first).
-constexpr std::array<const char*, 34> kAllCVars = {
+constexpr std::array<const char*, 37> kAllCVars = {
     CVAR_MODERN_MODE,          CVAR_MODERN_UI_SCALE,          CVAR_MODERN_REDUCED_MOTION,
     CVAR_MODERN_LANGUAGE,      CVAR_MODERN_HUD_HEARTS,        CVAR_MODERN_HUD_MAGIC,
     CVAR_MODERN_HUD_COUNTERS,  CVAR_MODERN_HUD_ACTION_PROMPTS, CVAR_MODERN_HUD_SHOW_VALUES,
@@ -80,7 +86,8 @@ constexpr std::array<const char*, 34> kAllCVars = {
     CVAR_MODERN_RENDER_GRASS,  CVAR_MODERN_RENDER_SKY, CVAR_MODERN_RENDER_FOLIAGE, CVAR_MODERN_RENDER_DEBUG,
     CVAR_MODERN_RENDER_REFLECTIONS, CVAR_MODERN_INPUT_SCHEME, CVAR_MODERN_INPUT_PROMPTS,
     CVAR_MODERN_INPUT_SENSITIVITY, CVAR_MODERN_INPUT_INVERT_Y, CVAR_MODERN_INPUT_POINTER, CVAR_MODERN_INPUT_GYRO,
-    CVAR_MODERN_RENDER_ATMOSPHERE,
+    CVAR_MODERN_RENDER_ATMOSPHERE, CVAR_MODERN_RENDER_HD, CVAR_MODERN_RENDER_COLLECT,
+    CVAR_MODERN_RENDER_ROUNDING,
 };
 
 UiMode GetUiMode();

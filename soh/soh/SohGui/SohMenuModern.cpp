@@ -74,8 +74,8 @@ void SohMenu::AddMenuModern() {
                                   { static_cast<int32_t>(Modern::UiMode::Modern), Tr(Str::ModeModern) } };
         })
         .Options(ComboboxOptions()
-                     .ComboMap({ { 0, "Classic" }, { 1, "Modern" } })
-                     .DefaultIndex(static_cast<uint32_t>(Modern::UiMode::Modern))
+                     .ComboMap({ { 0, "Nintendo 64" }, { 1, "Modern" } })
+                     .DefaultIndex(static_cast<uint32_t>(Modern::UiMode::Classic))
                      .LabelPosition(LabelPositions::Far)
                      .ComponentAlignment(ComponentAlignments::Right));
     AddWidget(path, "Interface Scale", WIDGET_CVAR_SLIDER_FLOAT)
@@ -222,6 +222,24 @@ void SohMenu::AddMenuModern() {
         .CVar(CVAR_MODERN_RENDER_TEXTURES)
         .RaceDisable(false)
         .PreFunc(LocalizedRender(Str::RenderTextures, Str::RenderTexturesTooltip, false));
+    AddWidget(path, "HD Pictures", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_RENDER_HD)
+        .RaceDisable(false)
+        .PreFunc([](WidgetInfo& info) {
+            LocalizedRender(Str::RenderHd, Str::RenderHdTooltip, false)(info);
+            if (!info.options->disabled &&
+                (CVarGetInteger(CVAR_MODERN_RENDER_TEXTURES, 0) == 0 ||
+                 (CVarGetInteger(CVAR_MODERN_RENDER_HD, 1) != 0 && Modern::Render::HdPictureCount() == 0))) {
+                info.options->disabled = true;
+                info.options->disabledTooltip = Tr(Str::RenderHdMissing);
+            }
+        })
+        .Options(CheckboxOptions().DefaultValue(true));
+    AddWidget(path, "Rounded Models", WIDGET_CVAR_CHECKBOX)
+        .CVar(CVAR_MODERN_RENDER_ROUNDING)
+        .RaceDisable(false)
+        .PreFunc(LocalizedRender(Str::RenderRounding, Str::RenderRoundingTooltip, true))
+        .Options(CheckboxOptions().DefaultValue(true));
 
     // Status
     AddWidget(path, "OOT Modern Status", WIDGET_SEPARATOR_TEXT).PreFunc(LocalizedHeader(Str::SectionStatus));
@@ -235,7 +253,7 @@ void SohMenu::AddMenuModern() {
         }
     });
     AddWidget(path, "OOT Modern Classic Components", WIDGET_TEXT).PreFunc([](WidgetInfo& info) {
-        info.name = Tr(Str::StatusClassicKept);
+        info.name = Modern::IsModernMode() ? Tr(Str::StatusClassicKept) : "";
     });
     AddWidget(path, "Restore OOT Modern Defaults", WIDGET_BUTTON)
         .RaceDisable(false)

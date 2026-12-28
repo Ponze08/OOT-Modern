@@ -720,6 +720,65 @@ bool SelectMessageChoice(MessageContext* msgCtx, ImVec2 mouse) {
     return false;
 }
 
+// What the cursor of the original equipment page can stand on
+bool EquipmentOwned(int row, int col) {
+    if (col > 0) {
+        const bool broken = row == 0 && col == 3 && (gBitFlags[3] & gSaveContext.inventory.equipment) != 0;
+        return broken || (gBitFlags[row * 4 + col - 1] & gSaveContext.inventory.equipment) != 0;
+    }
+    static constexpr int kUpgrades[4] = { UPG_BULLET_BAG, UPG_BOMB_BAG, UPG_STRENGTH, UPG_SCALE };
+    return CUR_UPG_VALUE(kUpgrades[row]) != 0 ||
+           (row == 0 && LINK_AGE_IN_YEARS != YEARS_CHILD && CUR_UPG_VALUE(UPG_QUIVER) != 0);
+}
+
+// The Nintendo 64 pause pages: the areas to click are where the game drew its items (KaleidoScope_InitVertices), seen
+// from the pause camera. Only for the page in front, at rest.
+void AddOriginalPauseHits(const PauseContext* pauseCtx) {
+    Layout::Rect image;
+    if (Pause::IsActive() || pauseCtx->state != 6 || (pauseCtx->unk_1E4 != 0 && pauseCtx->unk_1E4 != 8) ||
+        !Overlay::ComputeGameImage(&image)) {
+        return;
+    }
+    const float eye = std::sqrt(pauseCtx->eye.x * pauseCtx->eye.x + pauseCtx->eye.z * pauseCtx->eye.z);
+    const float distance = eye + WREG(3) / 100.0f;
+    if (distance < 1.0f || pauseCtx->view.fovy < 1.0f) {
+        return;
+    }
+    const float focal = SCREEN_HEIGHT * 0.5f / std::tan(pauseCtx->view.fovy * 0.5f * 3.14159265f / 180.0f);
+    const float scale = 0.78f * focal / distance;
+    const auto add = [&](Hit kind, int32_t index, float left, float top, float right, float bottom) {
+        const Layout::Point a = Layout::N64ToScreen(image, SCREEN_WIDTH * 0.5f + left * scale,
+                                                    SCREEN_HEIGHT * 0.5f - top * scale);
+        const Layout::Point b = Layout::N64ToScreen(image, SCREEN_WIDTH * 0.5f + right * scale,
+                                                    SCREEN_HEIGHT * 0.5f - bottom * scale);
+        sHits.push_back({ kind, index, ImVec2(a.x, a.y), ImVec2(b.x, b.y) });
+    };
+    const auto addAll = [&](Hit kind, const Vtx* vtx, int count) {
+        for (int i = 0; vtx != nullptr && i < count; i++) {
+            if (kind == Hit::PauseEquip && !EquipmentOwned(i / 4, i % 4)) {
+                continue;
+            }
+            const Vtx* v = vtx + i * 4;
+            add(kind, i, v[0].v.ob[0], v[0].v.ob[1], v[3].v.ob[0], v[3].v.ob[1]);
+        }
+    };
+    add(Hit::PauseZ, 0, -132.0f, 26.0f, -106.0f, -22.0f);
+    add(Hit::PauseR, 0, 106.0f, 26.0f, 132.0f, -22.0f);
+    switch (pauseCtx->pageIndex) {
+        case PAUSE_ITEM:
+            addAll(Hit::PauseItem, pauseCtx->itemVtx, 24);
+            break;
+        case PAUSE_EQUIP:
+            addAll(Hit::PauseEquip, pauseCtx->equipVtx, 16);
+            break;
+        case PAUSE_QUEST:
+            addAll(Hit::PauseQuest, pauseCtx->questVtx, 25);
+            break;
+        default:
+            break;
+    }
+}
+
 // --- Per-frame state ----------------------------------------------------------------------------------------------
 
 enum class Ctx { Play, Title, Pause, Choice, Message, Ocarina, FileSelect, OtherMenu };
@@ -869,8 +928,12 @@ CONTROLLERBUTTONS_T BitsForPress(Ctx ctx, int button, const HitEntry* hit) {
                 const bool pages = (pauseCtx->state >= 4 && pauseCtx->state <= 6) || pauseCtx->state == 0x12;
                 return pages ? BTN_START : BTN_B;
             }
-            if (button != 0 || hit == nullptr) {
+            if (button != 0) {
                 return 0;
+            }
+            if (hit == nullptr) {
+                // Nothing to click on this page or question of the Nintendo 64 pause: the button confirms
+                return sHits.empty() ? BTN_A : 0;
             }
             switch (hit->kind) {
                 case Hit::PauseZ:
@@ -1003,6 +1066,10 @@ void ProcessPads(OSContPad* pads) {
     const ImVec2 mouse = ImGui::GetIO().MousePos;
     const bool moved = std::fabs(mouse.x - sLastMousePos.x) + std::fabs(mouse.y - sLastMousePos.y) > 0.5f;
     sLastMousePos = mouse;
+    if (ctx == Ctx::Pause && pointer && !Pause::IsActive()) {
+        sHits.clear();
+        AddOriginalPauseHits(&gPlayState->pauseCtx);
+    }
     const HitEntry* hit = pointer && !blocked ? HitAt(mouse) : nullptr;
 
     // Hover: the menu cursor follows the mouse (file select is applied in its own hook, see RegisterModernInput).

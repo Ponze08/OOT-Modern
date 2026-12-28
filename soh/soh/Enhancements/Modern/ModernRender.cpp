@@ -10,7 +10,9 @@
 #include <cmath>
 #include <vector>
 #include <fast/modern_render.h>
+#include <fast/modern_upscale.h>
 #include <libultraship/bridge/consolevariablebridge.h>
+#include <ship/Context.h>
 #include <spdlog/spdlog.h>
 
 #include "ModernSettings.h"
@@ -76,7 +78,10 @@ namespace {
 constexpr u16 kSfxTallGrass = 6;
 constexpr u16 kSfxGrass = 8;
 
+constexpr const char* kHdPicturesFile = "oot-modern-hd.bin";
+
 bool sOn = false;
+size_t sHdPictures = 0; // redrawn pictures available
 bool sWorldOpen = false;
 bool sRealShadows = false; // this frame casts real sun shadows: the original round shadows are hidden
 bool sProceduralSky = false; // this frame draws the procedural sky: the original skybox, sun and moon are hidden
@@ -302,6 +307,8 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
     // Leaves: 3D leaves on tree crowns and wind sway of the foliage (gentler indoors)
     p->foliage[0] = CVarGetInteger(CVAR_MODERN_RENDER_FOLIAGE, 1) != 0 ? 1.0f : 0.0f;
     p->foliage[1] = p->foliage[0] > 0.0f ? (outdoors ? 1.2f + p->wind[2] * 4.0f : 0.5f) : 0.0f;
+    // Rounded models: almost the full curve
+    p->shape[0] = CVarGetInteger(CVAR_MODERN_RENDER_ROUNDING, 1) != 0 ? 0.9f : 0.0f;
     p->debug[0] = (float)CVarGetInteger(CVAR_MODERN_RENDER_DEBUG, 0);
 
     // Reflections: polished floors, and the ground outdoors while it rains
@@ -525,9 +532,32 @@ void RegisterTextureQuality() {
 }
 
 static RegisterShipInitFunc initRender(RegisterModernRender, { CVAR_MODERN_RENDER_LIGHTING });
+void RegisterHdPictures() {
+    sHdPictures = 0;
+    if (CVarGetInteger(CVAR_MODERN_RENDER_HD, 1) != 0) {
+        sHdPictures = gfx_modern_open_hd_pictures(Ship::Context::LocateFileAcrossAppDirs(kHdPicturesFile).c_str());
+    } else {
+        gfx_modern_open_hd_pictures(nullptr);
+    }
+}
+
+void RegisterPictureCollector() {
+    if (CVarGetInteger(CVAR_MODERN_RENDER_COLLECT, 0) != 0) {
+        gfx_modern_collect_pictures(Ship::Context::GetPathRelativeToAppDirectory("hd-missing.bin").c_str());
+    } else {
+        gfx_modern_collect_pictures(nullptr);
+    }
+}
+
 static RegisterShipInitFunc initTextures(RegisterTextureQuality, { CVAR_MODERN_RENDER_TEXTURES });
+static RegisterShipInitFunc initHdPictures(RegisterHdPictures, { CVAR_MODERN_RENDER_HD });
+static RegisterShipInitFunc initCollector(RegisterPictureCollector, { CVAR_MODERN_RENDER_COLLECT });
 
 } // namespace
+
+size_t HdPictureCount() {
+    return sHdPictures;
+}
 
 bool IsSupported() {
     return gfx_modern_supported();

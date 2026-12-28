@@ -14,6 +14,7 @@
 #include "soh/Enhancements/game-interactor/GameInteractor.h"
 #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
 #include "soh/Enhancements/nametag.h"
+#include "soh/Enhancements/Modern/ModernGbi.h"
 
 #include "soh/ActorDB.h"
 #include "soh/OTRGlobals.h"
@@ -2783,6 +2784,15 @@ void Actor_Draw(PlayState* play, Actor* actor) {
 
     gSPSegment(POLY_OPA_DISP++, 0x06, play->objectCtx.status[actor->objBankIndex].segment);
     gSPSegment(POLY_XLU_DISP++, 0x06, play->objectCtx.status[actor->objBankIndex].segment);
+
+    // #region SOH [OOT Modern] Rounded Models: boxes stay boxes, bodies are round
+    {
+        const u8 living = actor->category == ACTORCAT_PLAYER || actor->category == ACTORCAT_NPC ||
+                          actor->category == ACTORCAT_ENEMY || actor->category == ACTORCAT_BOSS;
+        gSPModernLiving(POLY_OPA_DISP++, living);
+        gSPModernLiving(POLY_XLU_DISP++, living);
+    }
+    // #endregion
 
     if (actor->colorFilterTimer != 0) {
         Color_RGBA8 color = { 0, 0, 0, 255 };

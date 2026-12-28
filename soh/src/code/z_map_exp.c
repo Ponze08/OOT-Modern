@@ -1010,11 +1010,8 @@ void Minimap_Draw(PlayState* play) {
                         // dimension or hide them entirely if the fix is applied
                         if (gMapData->owEntranceIconPosY[sEntranceIconMapIndex] == 0) {
                             entranceY = 0;
-                            // SOH [OOT Modern] always hidden with the Modern interface
-                            entranceX = (CVarGetInteger(CVAR_ENHANCEMENT("FixDungeonMinimapIcon"), 0) ||
-                                         CVarGetInteger(CVAR_SETTING("Modern.Mode"), 1))
-                                            ? -9999
-                                            : OTRGetRectDimensionFromLeftEdge(0);
+                            // SOH [OOT Modern] always hidden: a television cut the corner off, a monitor shows it
+                            entranceX = -9999;
                         }
 
                         //! @bug UB: sEntranceIconMapIndex can be up to 23 and is accessing owEntranceFlag which is size

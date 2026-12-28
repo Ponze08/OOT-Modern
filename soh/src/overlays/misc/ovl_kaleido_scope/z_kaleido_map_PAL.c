@@ -8,6 +8,8 @@
 #include "textures/icon_item_dungeon_static/icon_item_dungeon_static.h"
 #include "textures/icon_item_nes_static/icon_item_nes_static.h"
 
+#include "soh/Enhancements/Modern/ModernGbi.h"
+
 #include <libultraship/bridge/gfxbridge.h>
 
 void KaleidoScope_DrawDungeonMap(PlayState* play, GraphicsContext* gfxCtx) {
@@ -366,6 +368,8 @@ void KaleidoScope_DrawDungeonMap(PlayState* play, GraphicsContext* gfxCtx) {
 
     gSPVertex(POLY_OPA_DISP++, &pauseCtx->mapPageVtx[60], 8, 0);
 
+    // SOH [OOT Modern] the palette follows the rooms visited and pulses: the map is rebuilt when it is shown
+    gSPModernUiUpscale(POLY_OPA_DISP++, 3);
     gDPLoadTextureBlock_4b(POLY_OPA_DISP++, interfaceCtx->mapSegmentName[0], G_IM_FMT_CI, MAP_48x85_TEX_WIDTH,
                            MAP_48x85_TEX_HEIGHT, 0, G_TX_WRAP | mirrorMode, G_TX_WRAP | G_TX_NOMIRROR, G_TX_NOMASK,
                            G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
@@ -386,6 +390,7 @@ void KaleidoScope_DrawDungeonMap(PlayState* play, GraphicsContext* gfxCtx) {
     } else {
         gSP1Quadrangle(POLY_OPA_DISP++, 4, 6, 7, 5, 0);
     }
+    gSPModernUiUpscale(POLY_OPA_DISP++, 0);
 
     gDPPipeSync(POLY_OPA_DISP++);
     gDPSetTextureFilter(POLY_OPA_DISP++, G_TF_BILERP);

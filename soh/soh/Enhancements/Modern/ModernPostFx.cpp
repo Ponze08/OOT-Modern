@@ -196,12 +196,12 @@ void Apply() {
 
 void RegisterModernPostFx() {
     // The modern renderer applies these effects itself (better, with its own pipeline)
-    sOn = IsModernMode() && CurrentLevel() > 0 && !Render::IsActive();
+    sOn = CurrentLevel() > 0 && !Render::IsActive();
     COND_HOOK(OnPlayDrawEnd, sOn, Apply);
 }
 
 static RegisterShipInitFunc initFunc(RegisterModernPostFx,
-                                     { CVAR_MODERN_MODE, CVAR_MODERN_FX_LEVEL, CVAR_MODERN_RENDER_LIGHTING });
+                                     { CVAR_MODERN_FX_LEVEL, CVAR_MODERN_RENDER_LIGHTING });
 
 } // namespace
 

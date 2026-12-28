@@ -12,7 +12,7 @@
 namespace Modern {
 
 UiMode GetUiMode() {
-    return CVarGetInteger(CVAR_MODERN_MODE, static_cast<int32_t>(UiMode::Modern)) ==
+    return CVarGetInteger(CVAR_MODERN_MODE, static_cast<int32_t>(UiMode::Classic)) ==
                    static_cast<int32_t>(UiMode::Modern)
                ? UiMode::Modern
                : UiMode::Classic;
