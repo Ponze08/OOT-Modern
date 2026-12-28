@@ -1,8 +1,42 @@
-# Stato attuale — aggiornato 2026-12-26 (sessione 11)
+# Stato attuale — aggiornato 2026-12-28 (sessione 12)
 
 Sintesi: Fase 1 (M0–M2) completata nella sessione 2. Fase 2 ("sembra un gioco nuovo", docs/VISION.md,
 docs/ROADMAP.md): nella sessione 4 sono completate e verificate in gioco la pausa moderna (tutte le
 pagine), dialoghi, nomi dei luoghi, game over ed effetti visivi.
+
+## Sessione 12 — il gioco del Nintendo 64, ridisegnato (2026-12-28)
+Richiesta: menu e interazione come nel N64; rifare solo la grafica a pixel, nello stile di Zelda 64, compresi personaggi,
+locali e filmati. Prove in `runtime/_qa/play-*` con copie della configurazione reale; salvataggi veri mai toccati.
+
+| Verifica | Esito |
+| --- | --- |
+| Immagini ridisegnate a 4x: 6583, 388 MB in `runtime/oot-modern-hd.bin` (solo su questo computer); `scripts/build-hd.ps1` | PASS |
+| Confronto automatico di 6360 immagini con gli originali, solo dove sono visibili: scarto medio del colore 4,2 su 255 (mediana), 19 nell'1% peggiore (disegni minuscoli o a puntini) | PASS |
+| Giro di 102 luoghi da bambino e da adulto: 322 immagini mancanti raccolte, quelle utili ridisegnate | PASS, nessun crash; fogli guardati solo in parte |
+| Pausa del N64: oggetti, mappa del mondo, mappa del dungeon (Tempio della Foresta), stato, equipaggiamento; anche con il mouse | PASS |
+| HUD, titolo, selezione partita, inserimento del nome | PASS |
+| Stanze dipinte e panorami (case, negozi, stalla): nitidi e fedeli; giuntura chiara in casa di Saria sparita | PASS |
+| Negozio (Bazar): saluto, scelta con la freccia, dialogo | PASS |
+| Modelli arrotondati: Link bambino e adulto, Zelda, Impa, Saria, negozianti; cintura, fibbia e volti intatti, nessun buco nel cappello visto da vicino | PASS |
+| Modelli arrotondati: porte e forzieri restano dritti | PASS |
+| Memoria del gioco con immagini e modelli nuovi (855 MB) e senza (842 MB) | PASS |
+| Fotogrammi al secondo a 2560x1440, profilo Massimo, una lettura per luogo | 119 Hyrule Field; 122 Kakariko; 111 Lago Hylia; 96 Foresta Kokiri; 160 Mercato |
+| Le stesse letture con i modelli arrotondati spenti | 125; 138; 121; 120; 174: costano da 0,4 a 2 ms per fotogramma |
+| Ocarina: Ninna nanna di Zelda suonata e riconosciuta, pentagramma nitido | PASS |
+| Fine partita: scritta, cornice, richiesta di salvataggio | PASS |
+| Nomi dei luoghi (Lago Hylia, Fiume degli Zora, Hyrule Field), comparsa e scomparsa | PASS |
+| Filmati con salvataggi veri: narrazione, sogno, Impa, mulino di Kakariko, Sheik al Tempio del Tempo | PASS |
+| Interruttori "HD Pictures" e "Rounded Models" spenti e riaccesi dal menu durante il gioco | PASS |
+| Interfaccia Moderna scelta dal menu durante il gioco (HUD e pausa) e ritorno a quella del N64 | PASS |
+| Ultimo giro con le versioni finali: 12 luoghi, bambino e adulto | PASS, nessun crash |
+| Boss sconfitti, mouse catturato, controller fisico, 4K, build Debug | NOT RUN |
+
+Durante alcune misure il gioco è sceso a 10-25 fotogrammi al secondo mentre il PC era in uso, anche con le novità spente.
+Coprirlo con un'altra finestra non basta a riprodurlo (resta a 113). Causa non trovata; il codice della finestra è quello
+originale di libultraship.
+
+Un salto con il comando `entrance` durante un filmato della storia fa chiudere il gioco (cerca una scena che non esiste,
+codice originale): riguarda solo le prove, non il gioco normale.
 
 ## Sessione 11 — prove in gioco, correzioni, schermate mancanti (2026-12-25/26)
 Richiesta: provare a fondo tutto il lavoro, giocare e correggere. Prove con copie della configurazione reale di gioco in

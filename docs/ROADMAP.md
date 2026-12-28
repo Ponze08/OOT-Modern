@@ -35,5 +35,16 @@ the game's own data (lights, collision, water boxes). Every feature is an option
 | R7 Atmosphere | Light shafts, aerial perspective, depth of field in cutscenes | Light shafts, dust, eye adaptation (sessions 8, 11) and depth of field in cutscenes (session 10) done and verified; aerial perspective not started |
 | R8 Performance/quality | GPU timing per feature, low/high presets, OpenGL fallback message | Discrete GPU now requested (RTX at 27% with everything on, 1080p) |
 
+## Phase 4 — the Nintendo 64 game, drawn again (requested 2026-12-28)
+Menus and interaction go back to the original ones; what changes is the pixelated art, redrawn in the same style from
+the player's own copy of the game, on the player's computer. The Modern interface of phase 2 stays as an option.
+| Milestone | Deliverable | Gate |
+| --- | --- | --- |
+| H1 Original interface by default | `Modern.Mode` 0 = Nintendo 64, mouse and keyboard usable in the original pause | Done (2026-12-28) |
+| H2 Picture generator | `scripts/build-hd.ps1`: every picture of the archive redrawn at 4x, resumable | Done (2026-12-28) |
+| H3 Pictures in the game | `hd_textures.cpp`: found by content, fallback to the original, on/off option | Done (2026-12-28) |
+| H4 Pictures made by the code | Collected while playing (rooms, scenes, special palettes) and redrawn; dungeon maps rebuilt live | Done for the 102 places visited (2026-12-28) |
+| H5 Review by eye | Menus, letters, characters, places, cutscenes: before and after, with corrections | In progress: menus, letters, main characters, places and some cutscenes seen; bosses and later story not yet |
+
 Implement in order, in small working increments; every Modern screen keeps a Classic fallback.
 Do not tick a gate on code inspection alone.

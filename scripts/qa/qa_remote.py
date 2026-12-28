@@ -238,7 +238,7 @@ def boot(name, opt):
     os.makedirs(qa_play.session_dir(name), exist_ok=True)
     with open(port_file(name), "w") as fh:
         fh.write(str(port))
-    values = ["gSettings.Modern.Mode=1", "gSettings.BootSequence=3", "gGeneral.BetterDebugWarpScreenCurrentScene=0",
+    values = ["gSettings.BootSequence=3", "gGeneral.BetterDebugWarpScreenCurrentScene=0",
               "gGeneral.BetterDebugWarpScreenTopDisplayedScene=0", "gGeneral.BetterDebugWarpScreenPageDownIndex=0",
               f"gGeneral.BetterDebugWarpScreenLinkAge={0 if opt['adult'] else 1}",
               f"gGeneral.BetterDebugWarpScreenNightFlag={1 if opt['night'] else 0}", "gRemote.Sail.Enabled=1",
@@ -254,6 +254,8 @@ def boot(name, opt):
                f"gEnhancements.TimeSavers.DisableTitleCard={skip}"]
     if opt["save"]:
         saves = os.path.join(folder, "Save")
+        if os.path.isdir(os.path.join(opt["save"], "Save")):
+            opt["save"] = os.path.join(opt["save"], "Save")  # the whole profile was given
         if os.path.abspath(opt["save"]) != os.path.abspath(saves):
             shutil.copytree(opt["save"], saves, dirs_exist_ok=True)
         values.append("gSettings.BootSequence=2")  # the file selection: the presses below open the first file

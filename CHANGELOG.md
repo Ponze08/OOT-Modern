@@ -1,5 +1,21 @@
 # Changelog
 
+## Sessione 12 — 2026-12-28 (il gioco del Nintendo 64, ridisegnato)
+Richiesta: menu e interazione com'erano nel N64; rifare tutta la grafica a pixel nello stile di Zelda 64.
+
+- **L'interfaccia originale è quella predefinita**, con mouse e tastiera utilizzabili anche nella sua pausa. L'interfaccia
+  Moderna resta una scelta in Impostazioni → OOT Modern.
+- **Immagini ridisegnate**: lettere, icone, menu, personaggi, luoghi, cieli e stanze dipinte a una risoluzione quattro
+  volte più alta, stessi colori e stesso disegno. Le crea `scripts/build-hd.ps1` sul computer di chi gioca, dalla sua copia
+  del gioco; senza quel file restano le immagini originali. Si spengono con "HD Pictures".
+- **Modelli arrotondati**: i contorni di personaggi e oggetti sono curve invece di spigoli; porte, casse e forzieri restano
+  dritti. I modelli sono gli originali. Si spengono con "Rounded Models". La regola è una per tutto il personaggio o
+  l'oggetto: triangoli vicini si curvano allo stesso modo e tra loro non si aprono buchi.
+- I disegni di pochi punti (sfumature, teschio del boss sulla mappa) sono solo ingranditi: ridisegnarli li deformava.
+- Mappe dei dungeon ricostruite mentre cambiano colore.
+- Barra della magia: letta con le righe che l'immagine ha davvero (prima il doppio).
+- Strumenti: `qa_remote.py` e `qa_play.py` con nuove opzioni; raccolta delle immagini mancanti durante il gioco.
+
 ## Sessione 11 — 2026-12-25/26 (prove in gioco, correzioni, schermate mancanti)
 Richiesta: provare a fondo il lavoro fatto finora, girare per il gioco, giocare e correggere tutto ciò che non va.
 

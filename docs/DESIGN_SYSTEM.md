@@ -1,5 +1,17 @@
 # Design system
 
+## Nintendo 64 interface (default)
+The screens of the original, in the same places, with the same colours, motion and sounds. Only their drawing changes:
+
+- Letters, icons, buttons and frames keep their design, colours and proportions; edges are clean curves at 4K, never
+  steps of pixels, never new shapes. Nothing is added to the screens and nothing is moved.
+- A picture reduced to its original size must have the colours of the original (the generator corrects them).
+- Pieces of a larger picture (menu backgrounds, maps, panoramas) must meet without a visible line.
+- Soft pictures (glows, smoke, clouds) stay soft; no outlines drawn on them.
+- Faces and clothes keep their painted look: no invented detail.
+
+## OOT Modern interface (option)
+
 Mood: understated fantasy, dark translucent surfaces, warm ivory type and
 muted gold focus. Do not imitate another game's entire branded interface.
 Readability wins over decoration; avoid tiny text and permanent clutter.

@@ -4,6 +4,8 @@
 /backups/
 /logs/
 /build/
+oot-modern-hd.bin
+hd-missing.bin
 __pycache__/
 *.z64
 *.n64
