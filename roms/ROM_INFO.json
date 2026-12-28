@@ -1,0 +1,12 @@
+{
+  "file": "oot-usa-1.2.z64",
+  "game": "The Legend of Zelda: Ocarina of Time",
+  "region": "NTSC-U",
+  "revision": "1.2 / Rev 2",
+  "size_bytes": 33554432,
+  "byte_order": "big endian (.z64)",
+  "sha1": "41b3bdc48d98c48529219919015a1af22f5057c2",
+  "sha256": "49acd3885f13b0730119b78fb970911cc8aba614fe383368015c21565983368d",
+  "compatibility": "SHA-1 present in Shipwright 9.3.0 docs/supportedHashes.json",
+  "verified_on": "2026-10-10"
+}

@@ -1,0 +1,17 @@
+/roms/*
+!/roms/ROM_INFO.json
+/runtime/
+/backups/
+/logs/
+/build/
+__pycache__/
+*.z64
+*.n64
+*.v64
+*.otr
+*.o2r
+*.sav
+*.srm
+*.dll
+*.exe
+.env*
