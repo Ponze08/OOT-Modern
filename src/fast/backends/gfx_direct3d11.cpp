@@ -574,6 +574,15 @@ static D3D11_TEXTURE_ADDRESS_MODE gfx_cm_to_d3d11(uint32_t val) {
     return (val & G_TX_MIRROR) ? D3D11_TEXTURE_ADDRESS_MIRROR : D3D11_TEXTURE_ADDRESS_WRAP;
 }
 
+void GfxRenderingAPIDX11::UploadTextureHd(const uint8_t* rgba, uint32_t width, uint32_t height,
+                                          const uint8_t* original, uint32_t originalWidth, uint32_t originalHeight) {
+    mHdOriginal = original;
+    mHdOriginalWidth = originalWidth;
+    mHdOriginalHeight = originalHeight;
+    UploadTexture(rgba, width, height);
+    mHdOriginal = nullptr;
+}
+
 void GfxRenderingAPIDX11::UploadTexture(const uint8_t* rgba32_buf, uint32_t width, uint32_t height) {
     if (width == 0 || height == 0) {
         return;
@@ -659,6 +668,15 @@ void GfxRenderingAPIDX11::UploadTexture(const uint8_t* rgba32_buf, uint32_t widt
 
     ThrowIfFailed(
         mDevice->CreateTexture2D(&texture_desc, resource_data, texture_data->texture.ReleaseAndGetAddressOf()));
+
+    // The hints below describe the game's own picture, also when a redrawn one is shown in its place
+    texture_data->hd_scale = 1;
+    if (mHdOriginal != nullptr && mHdOriginalWidth > 0 && mHdOriginalHeight > 0) {
+        texture_data->hd_scale = (uint8_t)std::clamp(width / mHdOriginalWidth, 1u, 255u);
+        rgba32_buf = mHdOriginal;
+        width = mHdOriginalWidth;
+        height = mHdOriginalHeight;
+    }
 
     // Cut-out art: some fully transparent texels and almost no half-transparent ones
     {
@@ -871,7 +889,9 @@ void GfxRenderingAPIDX11::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, siz
                     mPerDrawCbData.mTextures[i].width = mTextures[mCurrentTextureIds[i]].width;
                     mPerDrawCbData.mTextures[i].height = mTextures[mCurrentTextureIds[i]].height;
                     mPerDrawCbData.mTextures[i].linear_filtering = mTextures[mCurrentTextureIds[i]].linear_filtering;
-                    mPerDrawCbData.mTextures[i].flags = mTextures[mCurrentTextureIds[i]].crisp_alpha ? 1u : 0u;
+                    mPerDrawCbData.mTextures[i].flags =
+                        (mTextures[mCurrentTextureIds[i]].crisp_alpha ? 1u : 0u) |
+                        ((uint32_t)mTextures[mCurrentTextureIds[i]].hd_scale << 8);
                     textures_changed = true;
                 }
 

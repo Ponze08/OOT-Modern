@@ -44,6 +44,7 @@ typedef struct ModernSceneParams {
                           // w: brightness above which pixels give light shafts besides the sky (windows indoors)
     float cinema[4];      // x: depth of field strength (cutscenes; 0 off), y: focus distance (0: autofocus),
                           // z, w: unused
+    float shape[4];       // x: how much the models of characters and objects are rounded (0 off, 1 full)
     float debug[4];       // x: 1 tints surfaces recognised as foliage (QA only)
 } ModernSceneParams;
 

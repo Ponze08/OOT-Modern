@@ -43,6 +43,12 @@ class GfxRenderingAPI {
     virtual uint32_t NewTexture() = 0;
     virtual void SelectTexture(int tile, uint32_t textureId) = 0;
     virtual void UploadTexture(const uint8_t* rgba32Buf, uint32_t width, uint32_t height) = 0;
+    // A redrawn, larger version of a game picture, with the original it stands for
+    virtual void UploadTextureHd(const uint8_t* rgba, uint32_t width, uint32_t height,
+                                 [[maybe_unused]] const uint8_t* original, [[maybe_unused]] uint32_t originalWidth,
+                                 [[maybe_unused]] uint32_t originalHeight) {
+        UploadTexture(rgba, width, height);
+    }
     virtual void SetSamplerParameters(int sampler, bool linear_filter, uint32_t cms, uint32_t cmt) = 0;
     virtual void SetDepthTestAndMask(bool depth_test, bool z_upd) = 0;
     virtual void SetZmodeDecal(bool decal) = 0;

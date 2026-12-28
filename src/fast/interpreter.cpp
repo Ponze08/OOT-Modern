@@ -34,6 +34,7 @@
 #include "fast/interpreter.h"
 #include "fast/lus_gbi.h"
 #include "fast/modern_upscale.h"
+#include "fast/hd_textures.h"
 #include "fast/backends/gfx_window_manager_api.h"
 #include "fast/backends/gfx_rendering_api.h"
 
@@ -85,6 +86,8 @@ static UcodeHandlers ucode_handler_index = ucode_f3dex2;
 // - title pictures and lettering, between a G_MODERN MODERN_UI_UPSCALE "on" and "off" from the game
 // - the pictures of pre-rendered rooms (S2DEX backgrounds)
 constexpr int MODERN_UI_UPSCALE = 4;
+// G_MODERN: what follows is a character or a creature, or an object (Rounded Models)
+constexpr int MODERN_LIVING = 5;
 
 // QA (Modern render debug mode 5): world triangles counted by why they miss the modern path, logged once a second.
 // 0 modern, 1 no depth test, 2 primitive depth, 3 framebuffer, 4 orthographic, 5 rectangle, 6 invisible
@@ -95,6 +98,10 @@ static uint32_t sQaNoDepthGeometry = 0;
 static uint32_t sQaFrames = 0;
 enum ModernUpscaleMode { UPSCALE_OFF, UPSCALE_TITLE, UPSCALE_ROOM, UPSCALE_ICON };
 static int sModernUiUpscale = UPSCALE_OFF;
+static bool sPictureRedrawn = false; // the picture just uploaded is larger than the original
+// Redrawn pictures read during this frame, and the time it took
+static int sHdLoads = 0;
+static double sHdLoadMs = 0.0;
 
 namespace {
 
@@ -395,15 +402,37 @@ void UiDenoise(UiImage& img, float sigma) {
 
 constexpr int kUiUpscale = 4;
 
+// The title logo was drawn over a dark screen and its body is partly see-through; over a bright modern scene the field
+// would show through the letters. The body (anything but the white glow around it) becomes opaque with the colour it
+// had over black; the glow keeps its transparency.
+void UiTitleBody(float rgb[3], float& a) {
+    if (a <= 0.02f) {
+        return;
+    }
+    const float t = std::clamp((std::min({ rgb[0], rgb[1], rgb[2] }) - 0.667f) / 0.255f, 0.0f, 1.0f);
+    const float body = 1.0f - t * t * (3.0f - 2.0f * t);
+    for (int c = 0; c < 3; c++) {
+        rgb[c] *= 1.0f - body + a * body;
+    }
+    a += (1.0f - a) * body;
+}
+
+// Colour and coverage are the same value (I textures)
+bool UiIsIntensity(const uint8_t* rgba, size_t pixels) {
+    for (size_t i = 0; i < pixels; i++) {
+        const uint8_t* p = rgba + i * 4;
+        if (p[0] != p[3] || p[1] != p[3] || p[2] != p[3]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void UiUpscale(const uint8_t* rgba, int w, int h, int mode, std::vector<uint8_t>& out) {
     const UiRebuild& how = mode == UPSCALE_ROOM ? kRebuildRoom : kRebuildTitle;
     // I textures carry the same value as colour and coverage: kept as is. Others are premultiplied so that transparent
     // texels do not bleed their colour into the new edges.
-    bool intensity = true;
-    for (size_t i = 0; i < (size_t)w * h && intensity; i++) {
-        const uint8_t* p = rgba + i * 4;
-        intensity = p[0] == p[3] && p[1] == p[3] && p[2] == p[3];
-    }
+    const bool intensity = UiIsIntensity(rgba, (size_t)w * h);
     UiImage img(w, h);
     for (size_t i = 0; i < (size_t)w * h; i++) {
         float rgb[3];
@@ -411,16 +440,8 @@ void UiUpscale(const uint8_t* rgba, int w, int h, int mode, std::vector<uint8_t>
             rgb[c] = rgba[i * 4 + c] / 255.0f;
         }
         float a = rgba[i * 4 + 3] / 255.0f;
-        if (mode == UPSCALE_TITLE && !intensity && a > 0.02f) {
-            // The title logo was drawn over a dark screen and its body is partly see-through; over a bright modern
-            // scene the field would show through the letters. The body (anything but the white glow around it)
-            // becomes opaque with the colour it had over black; the glow keeps its transparency.
-            const float t = std::clamp((std::min({ rgb[0], rgb[1], rgb[2] }) - 0.667f) / 0.255f, 0.0f, 1.0f);
-            const float body = 1.0f - t * t * (3.0f - 2.0f * t);
-            for (float& v : rgb) {
-                v *= 1.0f - body + a * body;
-            }
-            a += (1.0f - a) * body;
+        if (mode == UPSCALE_TITLE && !intensity) {
+            UiTitleBody(rgb, a);
         }
         for (int c = 0; c < 3; c++) {
             img.px[i * 4 + c] = rgb[c] * (intensity ? 1.0f : a);
@@ -563,6 +584,12 @@ extern "C" bool gfx_modern_upscale_picture(const uint8_t* rgba, uint32_t width, 
     if (rgba == nullptr || out == nullptr || width < 4 || height < 4 || width > 512 || height > 512) {
         return false;
     }
+    Fast::HdPicture hd;
+    if (Fast::HdReady() && Fast::HdLoad(Fast::HdHash(rgba, width, height), hd) && hd.width == width * 4 &&
+        hd.height == height * 4) {
+        std::copy(hd.rgba.begin(), hd.rgba.end(), out);
+        return true;
+    }
     std::vector<uint8_t> big;
     // Not as a title picture: that one makes the half-transparent rim of an icon solid, a black outline in steps
     Fast::UiUpscale(rgba, (int)width, (int)height, Fast::UPSCALE_ICON, big);
@@ -577,17 +604,33 @@ namespace {
 // rebuilt tile by tile they would show seams, so each picture is rebuilt whole once, with its palette, and the tiles
 // are cut from it. The last few rebuilt pictures are kept (a room has up to four).
 struct Panorama {
-    const uint8_t* image;
-    const uint8_t* palettes[2];
+    std::weak_ptr<Texture> source;
+    uint64_t palette;
     int width;
     int height;
     std::vector<uint8_t> rgba; // width * kUiUpscale x height * kUiUpscale
 };
 std::list<Panorama> sPanoramas;
 
-const Panorama& RebuiltPanorama(const uint8_t* image, int width, int height, const uint8_t* pal0, const uint8_t* pal1) {
+// The palettes are read from the interpreter's own copy, always at the same address: they are told apart by content
+uint64_t PaletteKey(const uint8_t* pal0, const uint8_t* pal1) {
+    uint64_t key = 0;
+    if (pal0 != nullptr) {
+        key = HdHash(pal0, 64, 1); // 128 colours of 16 bits
+    }
+    if (pal1 != nullptr) {
+        key = key * 31 + HdHash(pal1, 64, 1);
+    }
+    return key;
+}
+
+const Panorama& RebuiltPanorama(const std::shared_ptr<Texture>& source, const uint8_t* pal0, const uint8_t* pal1) {
+    const uint8_t* image = source->ImageData;
+    const int width = source->Width;
+    const int height = source->Height;
+    const uint64_t palette = PaletteKey(pal0, pal1);
     for (auto it = sPanoramas.begin(); it != sPanoramas.end(); ++it) {
-        if (it->image == image && it->palettes[0] == pal0 && it->palettes[1] == pal1) {
+        if (it->palette == palette && it->source.lock() == source) {
             sPanoramas.splice(sPanoramas.begin(), sPanoramas, it);
             return sPanoramas.front();
         }
@@ -604,8 +647,18 @@ const Panorama& RebuiltPanorama(const uint8_t* image, int width, int height, con
         src[i * 4 + 3] = (col16 & 1) ? 255 : 0;
     }
     const auto start = std::chrono::steady_clock::now();
-    Panorama p = { image, { pal0, pal1 }, width, height, {} };
-    UiUpscale(src.data(), width, height, UPSCALE_ROOM, p.rgba);
+    Panorama p = { source, palette, width, height, {} };
+    HdPicture hd;
+    const uint64_t hash = HdHash(src.data(), width, height);
+    if (HdReady() && HdLoad(hash, hd) && hd.width == (uint32_t)width * kUiUpscale &&
+        hd.height == (uint32_t)height * kUiUpscale) {
+        p.rgba = std::move(hd.rgba);
+    } else {
+        if (HdCollecting()) {
+            HdMissing(hash, src.data(), width, height, 0, "room");
+        }
+        UiUpscale(src.data(), width, height, UPSCALE_ROOM, p.rgba);
+    }
     SPDLOG_INFO("Modern: rebuilt a {}x{} panorama at {}x in {:.1f} ms", width, height, kUiUpscale,
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
     sPanoramas.push_front(std::move(p));
@@ -615,16 +668,195 @@ const Panorama& RebuiltPanorama(const uint8_t* image, int width, int height, con
     return sPanoramas.front();
 }
 
-void UploadTextureUi(GfxRenderingAPI* rapi, bool modernQuality, const uint8_t* rgba, uint32_t width,
-                     uint32_t height) {
-    if (!modernQuality || sModernUiUpscale == UPSCALE_OFF || width < 4 || height < 4 || width > 512 || height > 512) {
+// A whole picture of the game decoded to RGBA, as the ImportTexture functions decode it
+bool DecodeWhole(const Texture& tex, const uint8_t* const palettes[2], std::vector<uint8_t>& out) {
+    const size_t count = (size_t)tex.Width * tex.Height;
+    const uint8_t* d = tex.ImageData;
+    const bool indexed = tex.Type == TextureType::Palette4bpp || tex.Type == TextureType::Palette8bpp;
+    if (d == nullptr || count == 0 || count > 512 * 512 || tex.Flags != 0 || tex.HByteScale != 1.0f ||
+        tex.VPixelScale != 1.0f || (indexed && (palettes[0] == nullptr || palettes[1] == nullptr))) {
+        return false;
+    }
+    out.resize(count * 4);
+    const auto color = [&](uint8_t* o, uint8_t hi, uint8_t lo) {
+        const uint16_t c = (uint16_t)((hi << 8) | lo);
+        o[0] = SCALE_5_8(c >> 11);
+        o[1] = SCALE_5_8((c >> 6) & 0x1F);
+        o[2] = SCALE_5_8((c >> 1) & 0x1F);
+        o[3] = (c & 1) ? 255 : 0;
+    };
+    for (size_t i = 0; i < count; i++) {
+        uint8_t* o = &out[i * 4];
+        const uint8_t nibble = (d[tex.ImageDataSize > i / 2 ? i / 2 : 0] >> (4 - (i % 2) * 4)) & 0xF;
+        switch (tex.Type) {
+            case TextureType::RGBA32bpp:
+                memcpy(o, d + i * 4, 4);
+                break;
+            case TextureType::RGBA16bpp:
+                color(o, d[i * 2], d[i * 2 + 1]);
+                break;
+            case TextureType::Palette8bpp:
+                color(o, palettes[d[i] / 128][(d[i] % 128) * 2], palettes[d[i] / 128][(d[i] % 128) * 2 + 1]);
+                break;
+            case TextureType::Grayscale4bpp:
+                o[0] = o[1] = o[2] = o[3] = SCALE_4_8(nibble);
+                break;
+            case TextureType::Grayscale8bpp:
+                o[0] = o[1] = o[2] = o[3] = d[i];
+                break;
+            case TextureType::GrayscaleAlpha4bpp:
+                o[0] = o[1] = o[2] = SCALE_3_8(nibble >> 1);
+                o[3] = (nibble & 1) ? 255 : 0;
+                break;
+            case TextureType::GrayscaleAlpha8bpp:
+                o[0] = o[1] = o[2] = SCALE_4_8(d[i] >> 4);
+                o[3] = SCALE_4_8(d[i] & 0xF);
+                break;
+            case TextureType::GrayscaleAlpha16bpp:
+                o[0] = o[1] = o[2] = d[i * 2];
+                o[3] = d[i * 2 + 1];
+                break;
+            default:
+                return false;
+        }
+    }
+    return true;
+}
+
+int BitsPerPixel(TextureType type) {
+    switch (type) {
+        case TextureType::RGBA32bpp:
+            return 32;
+        case TextureType::RGBA16bpp:
+        case TextureType::GrayscaleAlpha16bpp:
+            return 16;
+        case TextureType::Palette4bpp:
+        case TextureType::Grayscale4bpp:
+        case TextureType::GrayscaleAlpha4bpp:
+            return 4;
+        default:
+            return 8;
+    }
+}
+
+// Pictures the game loads in strips (item names, maps, title cards...): the strips are cut from the whole redrawn
+// picture, so they meet without a seam
+struct HdWhole {
+    std::weak_ptr<Texture> source;
+    uint64_t palette;
+    uint64_t hash;
+    bool known;
+    HdPicture picture;
+};
+std::list<HdWhole> sHdWholes;
+
+const HdWhole* FindHdWhole(const std::shared_ptr<Texture>& tex, const uint8_t* const palettes[2], uint32_t wrap) {
+    const uint64_t palette = PaletteKey(palettes[0], palettes[1]);
+    for (auto it = sHdWholes.begin(); it != sHdWholes.end(); ++it) {
+        if (it->palette == palette && it->source.lock() == tex) {
+            sHdWholes.splice(sHdWholes.begin(), sHdWholes, it);
+            return &sHdWholes.front();
+        }
+    }
+    std::vector<uint8_t> rgba;
+    if (!DecodeWhole(*tex, palettes, rgba)) {
+        return nullptr;
+    }
+    HdWhole whole = { tex, palette, HdHash(rgba.data(), tex->Width, tex->Height), false, {} };
+    whole.known = HdLoad(whole.hash, whole.picture);
+    if (!whole.known && HdCollecting()) {
+        HdMissing(whole.hash, rgba.data(), tex->Width, tex->Height, wrap, tex->GetInitData()->Path);
+    }
+    sHdWholes.push_front(std::move(whole));
+    while (sHdWholes.size() > 24) {
+        sHdWholes.pop_back();
+    }
+    return &sHdWholes.front();
+}
+
+// The redrawn version of a picture about to be uploaded, whole or cut from the picture it is a part of
+bool FindHdPicture(Interpreter* gfx, int tile, const uint8_t* rgba, uint32_t width, uint32_t height, HdPicture& out) {
+    if ((!HdReady() && !HdCollecting()) || width < 2 || height < 2 || (size_t)width * height > 512 * 512) {
+        return false;
+    }
+    const uint64_t hash = HdHash(rgba, width, height);
+    if (HdLoad(hash, out)) {
+        return true;
+    }
+    const auto& info = gfx->mRdp->texture_tile[tile];
+    const auto& loaded = gfx->mRdp->loaded_texture[info.tmem_index];
+    const std::shared_ptr<Texture>& tex = loaded.raw_tex_metadata.resource;
+    const uint32_t wrap = info.cms | ((uint32_t)info.cmt << 8);
+    if (tex != nullptr && tex->ImageData != nullptr && loaded.addr >= tex->ImageData &&
+        (size_t)(loaded.addr - tex->ImageData) < tex->ImageDataSize && tex->Width >= width && tex->Height >= height &&
+        (tex->Width > width || tex->Height > height)) {
+        const int bits = BitsPerPixel(tex->Type);
+        const size_t first = (size_t)(loaded.addr - tex->ImageData) * 8 / bits;
+        const uint32_t x0 = (uint32_t)(first % tex->Width);
+        const uint32_t y0 = (uint32_t)(first / tex->Width);
+        const bool sameRows = width == tex->Width || loaded.full_image_line_size_bytes * 8 / bits == tex->Width;
+        if (sameRows && x0 + width <= tex->Width && y0 + height <= tex->Height) {
+            const uint8_t* palettes[2] = { nullptr, nullptr };
+            if (tex->Type == TextureType::Palette8bpp) {
+                palettes[0] = gfx->mRdp->palettes[0];
+                palettes[1] = gfx->mRdp->palettes[1];
+            }
+            const HdWhole* whole = FindHdWhole(tex, palettes, wrap);
+            if (whole != nullptr) {
+                const uint32_t scale = whole->known ? whole->picture.width / tex->Width : 0;
+                if (scale == 0 || whole->picture.width != tex->Width * scale ||
+                    whole->picture.height != tex->Height * scale) {
+                    return false;
+                }
+                out.width = width * scale;
+                out.height = height * scale;
+                out.rgba.resize((size_t)out.width * out.height * 4);
+                for (uint32_t r = 0; r < out.height; r++) {
+                    memcpy(&out.rgba[(size_t)r * out.width * 4],
+                           &whole->picture.rgba[((size_t)(y0 * scale + r) * whole->picture.width + x0 * scale) * 4],
+                           (size_t)out.width * 4);
+                }
+                return true;
+            }
+        }
+    }
+    if (HdCollecting()) {
+        HdMissing(hash, rgba, width, height, wrap, tex != nullptr ? tex->GetInitData()->Path : std::string("memory"));
+    }
+    return false;
+}
+
+void UploadTextureUi(Interpreter* gfx, int tile, const uint8_t* rgba, uint32_t width, uint32_t height) {
+    GfxRenderingAPI* rapi = gfx->mRapi;
+    HdPicture hd;
+    const auto start = std::chrono::steady_clock::now();
+    if (gfx->mModernTextureQuality && FindHdPicture(gfx, tile, rgba, width, height, hd)) {
+        if (sModernUiUpscale == UPSCALE_TITLE && !UiIsIntensity(rgba, (size_t)width * height)) {
+            for (size_t i = 0; i < hd.rgba.size(); i += 4) {
+                float rgb[3] = { hd.rgba[i] / 255.0f, hd.rgba[i + 1] / 255.0f, hd.rgba[i + 2] / 255.0f };
+                float a = hd.rgba[i + 3] / 255.0f;
+                UiTitleBody(rgb, a);
+                for (int c = 0; c < 3; c++) {
+                    hd.rgba[i + c] = (uint8_t)(rgb[c] * 255.0f + 0.5f);
+                }
+                hd.rgba[i + 3] = (uint8_t)(a * 255.0f + 0.5f);
+            }
+        }
+        rapi->UploadTextureHd(hd.rgba.data(), hd.width, hd.height, rgba, width, height);
+        sPictureRedrawn = true;
+        sHdLoads++;
+        sHdLoadMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        return;
+    }
+    if (!gfx->mModernTextureQuality || sModernUiUpscale == UPSCALE_OFF || width < 4 || height < 4 || width > 512 ||
+        height > 512) {
         rapi->UploadTexture(rgba, width, height);
         return;
     }
-    const auto start = std::chrono::steady_clock::now();
     std::vector<uint8_t> big;
     UiUpscale(rgba, (int)width, (int)height, sModernUiUpscale, big);
-    rapi->UploadTexture(big.data(), width * kUiUpscale, height * kUiUpscale);
+    rapi->UploadTextureHd(big.data(), width * kUiUpscale, height * kUiUpscale, rgba, width, height);
+    sPictureRedrawn = true;
     SPDLOG_INFO("Modern: rebuilt a {}x{} picture at {}x in {:.1f} ms", width, height, kUiUpscale,
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
 }
@@ -1227,7 +1459,7 @@ void Interpreter::ImportTextureRgba16(int tile, bool importReplacement) {
         }
     }
 
-    UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
+    UploadTextureUi(this, tile, mTexUploadBuffer, width, height);
 }
 
 void Interpreter::ImportTextureRgba32(int tile, bool importReplacement) {
@@ -1294,7 +1526,7 @@ void Interpreter::ImportTextureRgba32(int tile, bool importReplacement) {
             i++;
         }
     }
-    UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
+    UploadTextureUi(this, tile, mTexUploadBuffer, width, height);
 }
 
 void Interpreter::ImportTextureIA4(int tile, bool importReplacement) {
@@ -1339,7 +1571,7 @@ void Interpreter::ImportTextureIA4(int tile, bool importReplacement) {
         }
     }
 
-    UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
+    UploadTextureUi(this, tile, mTexUploadBuffer, width, height);
 }
 
 void Interpreter::ImportTextureIA8(int tile, bool importReplacement) {
@@ -1381,7 +1613,7 @@ void Interpreter::ImportTextureIA8(int tile, bool importReplacement) {
         }
     }
 
-    UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
+    UploadTextureUi(this, tile, mTexUploadBuffer, width, height);
 }
 
 void Interpreter::ImportTextureIA16(int tile, bool importReplacement) {
@@ -1431,7 +1663,7 @@ void Interpreter::ImportTextureIA16(int tile, bool importReplacement) {
         }
     }
 
-    UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
+    UploadTextureUi(this, tile, mTexUploadBuffer, width, height);
 }
 
 void Interpreter::ImportTextureI4(int tile, bool importReplacement) {
@@ -1483,7 +1715,7 @@ void Interpreter::ImportTextureI4(int tile, bool importReplacement) {
         }
     }
 
-    UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
+    UploadTextureUi(this, tile, mTexUploadBuffer, width, height);
 }
 
 void Interpreter::ImportTextureI8(int tile, bool importReplacement) {
@@ -1523,7 +1755,7 @@ void Interpreter::ImportTextureI8(int tile, bool importReplacement) {
         }
     }
 
-    UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
+    UploadTextureUi(this, tile, mTexUploadBuffer, width, height);
 }
 
 void Interpreter::ImportTextureCi4(int tile, bool importReplacement) {
@@ -1612,7 +1844,7 @@ void Interpreter::ImportTextureCi4(int tile, bool importReplacement) {
         }
     }
 
-    UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
+    UploadTextureUi(this, tile, mTexUploadBuffer, width, height);
 }
 
 void Interpreter::ImportTextureCi8(int tile, bool importReplacement) {
@@ -1640,7 +1872,7 @@ void Interpreter::ImportTextureCi8(int tile, bool importReplacement) {
 
     // Tile of a pre-rendered panorama (between gSPModernUiUpscale(2) and 0): cut from the whole picture rebuilt at 4x
     const bool roomPicture = mModernTextureQuality && sModernUiUpscale == UPSCALE_ROOM;
-    const Fast::Texture* whole = metadata->resource.get();
+    const std::shared_ptr<Fast::Texture>& whole = metadata->resource;
     if (roomPicture && !importReplacement && whole != nullptr && whole->ImageData != nullptr &&
         whole->Type == Fast::TextureType::Palette8bpp && whole->Width <= 512 && whole->Height <= 512 &&
         lineSizeBytes > 0 && fullImageLineSizeBytes == whole->Width && addr >= whole->ImageData &&
@@ -1660,7 +1892,7 @@ void Interpreter::ImportTextureCi8(int tile, bool importReplacement) {
         }
         if (x0 + w <= whole->Width && y0 + h <= whole->Height && tileW == w && tileH == h) {
             const Panorama& pano =
-                RebuiltPanorama(whole->ImageData, whole->Width, whole->Height, mRdp->palettes[0], mRdp->palettes[1]);
+                RebuiltPanorama(whole, mRdp->palettes[0], mRdp->palettes[1]);
             const uint32_t bigW = (uint32_t)pano.width * kUiUpscale;
             std::vector<uint8_t> cut((size_t)w * kUiUpscale * h * kUiUpscale * 4);
             for (uint32_t r = 0; r < h * kUiUpscale; r++) {
@@ -1728,7 +1960,7 @@ void Interpreter::ImportTextureCi8(int tile, bool importReplacement) {
         mRapi->UploadTexture(mTexUploadBuffer, width, height);
         return;
     }
-    UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
+    UploadTextureUi(this, tile, mTexUploadBuffer, width, height);
 }
 
 void Interpreter::ImportTextureImg(int tile, bool importReplacement) {
@@ -1929,6 +2161,7 @@ void Interpreter::ImportTexture(int i, int tile, bool importReplacement) {
         return;
     }
 
+    sPictureRedrawn = false;
     switch (fmt) {
         case G_IM_FMT_RGBA:
             if (siz == G_IM_SIZ_16b) {
@@ -1983,6 +2216,9 @@ void Interpreter::ImportTexture(int i, int tile, bool importReplacement) {
         default:
             SPDLOG_ERROR("Invalid texture format. Fmt = {}", fmt);
             break;
+    }
+    if (mRenderingState.mTextures[i] != nullptr) {
+        mRenderingState.mTextures[i]->second.redrawn = sPictureRedrawn;
     }
 }
 
@@ -2044,7 +2280,7 @@ void Interpreter::ImportTextureMask(int i, int tile) {
         }
     }
 
-    UploadTextureUi(mRapi, mModernTextureQuality, mTexUploadBuffer, width, height);
+    mRapi->UploadTexture(mTexUploadBuffer, width, height);
 }
 
 void Interpreter::NormalizeVector(float v[3]) {
@@ -2421,6 +2657,111 @@ static int AlphaTexture(uint64_t combine, bool twoCycles) {
     return texture;
 }
 
+// Rounded models: the triangles of characters and objects follow the curve that their normals describe ("Phong
+// tessellation", Boubekeur and Alexa 2008), so that outlines are no longer made of a few straight lines. The curve
+// along a side depends only on its two ends, which keeps neighbouring triangles together. Only what is seen from the
+// side moves, and it keeps the depth of the flat triangle, a little further away: a curve never covers what lies on the
+// surface or next to it (belts, buckles, eyes).
+constexpr int ROUND_MAX_PARTS = 4;
+constexpr float ROUND_BEHIND = 1.7f;
+// The corners of doors, crates and chests share one normal between their faces, like those of a thin arm (1/3 between
+// two corners of a box): living things and objects need a different limit
+constexpr float ROUND_SHARP_LIVING = 0.05f;
+constexpr float ROUND_SHARP_OBJECT = 0.4f;
+
+// Fills `out` with the vertices of the curve, row by row from the side v1-v2 to v3, each side divided in `parts`.
+// `pixels`: size of a world unit on the screen at distance 1. False when the curve would not be seen
+// `sharp`: cosine between the normals at the ends of an edge that stays straight
+static bool RoundTriangle(LoadedVertex* const v[3], float strength, float sharp, int parts, const float viewProj[4][4],
+                          const float eye[4], float aspect, float pixels, LoadedVertex* out,
+                          float& deepest) {
+    float bend[3][3] = {}; // how far the plane at vertex i passes from vertex j, faded out at sharp edges
+    float farthest = 0.0f;
+    float facing = 1.0f;
+    deepest = 0.0f;
+    float nearest = 1e9f;
+    for (int i = 0; i < 3; i++) {
+        const float e[3] = { eye[0] - v[i]->wx, eye[1] - v[i]->wy, eye[2] - v[i]->wz };
+        const float distance = sqrtf(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+        if ((v[i]->nx == 0.0f && v[i]->ny == 0.0f && v[i]->nz == 0.0f) || distance <= 0.0f || v[i]->w <= 1.0f) {
+            return false;
+        }
+        facing = std::min(facing, fabsf(v[i]->nx * e[0] + v[i]->ny * e[1] + v[i]->nz * e[2]) / distance);
+        nearest = std::min(nearest, distance);
+    }
+    if (facing > 0.75f) {
+        return false; // turned towards the camera: far from the outline
+    }
+    for (int i = 0; i < 3; i++) {
+        const int j = (i + 1) % 3;
+        const float d[3] = { v[i]->wx - v[j]->wx, v[i]->wy - v[j]->wy, v[i]->wz - v[j]->wz };
+        const float cosine = v[i]->nx * v[j]->nx + v[i]->ny * v[j]->ny + v[i]->nz * v[j]->nz;
+        // An edge between directions this far apart is meant to be sharp. Only its two ends decide: triangles that meet
+        // must bend their common edge in the same way, or a hole opens between them
+        const float smooth = std::clamp((cosine - sharp) / 0.35f, 0.0f, 1.0f) * strength;
+        bend[i][j] = (v[i]->nx * d[0] + v[i]->ny * d[1] + v[i]->nz * d[2]) * smooth;
+        bend[j][i] = -(v[j]->nx * d[0] + v[j]->ny * d[1] + v[j]->nz * d[2]) * smooth;
+        farthest = std::max(farthest, (fabsf(bend[i][j]) + fabsf(bend[j][i])) * 0.25f);
+    }
+    if (farthest * pixels < 0.25f * nearest) {
+        return false; // flat, or too small on the screen
+    }
+    LoadedVertex* p = out;
+    for (int row = 0; row <= parts; row++) {
+        for (int c = 0; c <= parts - row; c++, p++) {
+            const float b[3] = { (float)(parts - row - c) / parts, (float)c / parts, (float)row / parts };
+            float move[3] = {};
+            for (int i = 0; i < 3; i++) {
+                float along = 0.0f;
+                for (int j = 0; j < 3; j++) {
+                    along += b[j] * bend[i][j];
+                }
+                along *= b[i];
+                move[0] += along * v[i]->nx;
+                move[1] += along * v[i]->ny;
+                move[2] += along * v[i]->nz;
+            }
+            auto mix = [&](float LoadedVertex::*m) { return b[0] * v[0]->*m + b[1] * v[1]->*m + b[2] * v[2]->*m; };
+            auto mixColor = [&](uint8_t RGBA::*m) {
+                return (uint8_t)(b[0] * v[0]->color.*m + b[1] * v[1]->color.*m + b[2] * v[2]->color.*m + 0.5f);
+            };
+            auto clip = [&](int k) {
+                return move[0] * viewProj[0][k] + move[1] * viewProj[1][k] + move[2] * viewProj[2][k];
+            };
+            const float n[3] = { mix(&LoadedVertex::nx), mix(&LoadedVertex::ny), mix(&LoadedVertex::nz) };
+            const float e[3] = { eye[0] - mix(&LoadedVertex::wx), eye[1] - mix(&LoadedVertex::wy),
+                                 eye[2] - mix(&LoadedVertex::wz) };
+            const float size =
+                sqrtf((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) * (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]));
+            const float side = size > 0.0f ? fabsf(n[0] * e[0] + n[1] * e[1] + n[2] * e[2]) / size : 1.0f;
+            const float t = std::clamp((side - 0.35f) / 0.4f, 0.0f, 1.0f);
+            for (float& m : move) {
+                m *= 1.0f - t * t * (3.0f - 2.0f * t);
+            }
+            *p = *v[0];
+            p->wx = mix(&LoadedVertex::wx) + move[0];
+            p->wy = mix(&LoadedVertex::wy) + move[1];
+            p->wz = mix(&LoadedVertex::wz) + move[2];
+            p->x = mix(&LoadedVertex::x) + clip(0) * aspect;
+            p->y = mix(&LoadedVertex::y) + clip(1);
+            p->w = mix(&LoadedVertex::w) + clip(3);
+            const float back = ROUND_BEHIND * sqrtf(move[0] * move[0] + move[1] * move[1] + move[2] * move[2]);
+            const float z = mix(&LoadedVertex::z) + back * (viewProj[0][2] * viewProj[0][3] +
+                                                            viewProj[1][2] * viewProj[1][3] +
+                                                            viewProj[2][2] * viewProj[2][3]);
+            p->z = z / (mix(&LoadedVertex::w) + back) * p->w;
+            deepest = std::max(deepest, back);
+            p->u = mix(&LoadedVertex::u);
+            p->v = mix(&LoadedVertex::v);
+            p->nx = n[0];
+            p->ny = n[1];
+            p->nz = n[2];
+            p->color = { mixColor(&RGBA::r), mixColor(&RGBA::g), mixColor(&RGBA::b), mixColor(&RGBA::a) };
+        }
+    }
+    return true;
+}
+
 void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bool is_rect) {
     struct LoadedVertex* v1 = &mRsp->loaded_vertices[vtx1_idx];
     struct LoadedVertex* v2 = &mRsp->loaded_vertices[vtx2_idx];
@@ -2755,7 +3096,8 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
                 continue;
             }
 
-            bool linear_filter = (mRdp->other_mode_h & (3U << G_MDSFT_TEXTFILT)) != G_TF_POINT;
+            bool linear_filter = (mRdp->other_mode_h & (3U << G_MDSFT_TEXTFILT)) != G_TF_POINT ||
+                                 mRenderingState.mTextures[i]->second.redrawn;
             if (linear_filter != mRenderingState.mTextures[i]->second.linear_filter ||
                 cms != mRenderingState.mTextures[i]->second.cms || cmt != mRenderingState.mTextures[i]->second.cmt) {
                 Flush();
@@ -2952,14 +3294,14 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         }
     }
 
-    for (int i = 0; i < 3; i++) {
-        float z = v_arr[i]->z, w = v_arr[i]->w;
+    auto emit = [&](LoadedVertex* vertex) {
+        float z = vertex->z, w = vertex->w;
         if (clip_parameters.z_is_from_0_to_1) {
             z = (z + w) / 2.0f;
         }
 
-        mBufVbo[mBufVboLen++] = v_arr[i]->x;
-        mBufVbo[mBufVboLen++] = clip_parameters.invertY ? -v_arr[i]->y : v_arr[i]->y;
+        mBufVbo[mBufVboLen++] = vertex->x;
+        mBufVbo[mBufVboLen++] = clip_parameters.invertY ? -vertex->y : vertex->y;
         mBufVbo[mBufVboLen++] = z;
         mBufVbo[mBufVboLen++] = w;
 
@@ -2968,7 +3310,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
                 continue;
             }
             float u, v;
-            textureCoordinates(v_arr[i], t, u, v);
+            textureCoordinates(vertex, t, u, v);
 
             mBufVbo[mBufVboLen++] = u / tex_width[t];
             mBufVbo[mBufVboLen++] = v / tex_height[t];
@@ -2996,7 +3338,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
                 mBufVbo[mBufVboLen++] = mRdp->fog_color.r / 255.0f;
                 mBufVbo[mBufVboLen++] = mRdp->fog_color.g / 255.0f;
                 mBufVbo[mBufVboLen++] = mRdp->fog_color.b / 255.0f;
-                mBufVbo[mBufVboLen++] = v_arr[i]->color.a / 255.0f; // fog factor (not alpha)
+                mBufVbo[mBufVboLen++] = vertex->color.a / 255.0f; // fog factor (not alpha)
             }
         }
 
@@ -3018,7 +3360,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
                         color = &mRdp->prim_color;
                         break;
                     case G_CCMUX_SHADE:
-                        color = &v_arr[i]->color;
+                        color = &vertex->color;
                         break;
                     case G_CCMUX_ENVIRONMENT:
                         color = &mRdp->env_color;
@@ -3085,7 +3427,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
                     mBufVbo[mBufVboLen++] = color->g / 255.0f;
                     mBufVbo[mBufVboLen++] = color->b / 255.0f;
                 } else {
-                    if (use_fog && !use_blend_color && color == &v_arr[i]->color) {
+                    if (use_fog && !use_blend_color && color == &vertex->color) {
                         // Shade alpha is 100% for standard fog, blend color mode preserves
                         // it since fog alpha is the blend factor
                         mBufVbo[mBufVboLen++] = 1.0f;
@@ -3097,29 +3439,69 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         }
 
         if (modern) {
-            mBufVbo[mBufVboLen++] = v_arr[i]->wx;
-            mBufVbo[mBufVboLen++] = v_arr[i]->wy;
-            mBufVbo[mBufVboLen++] = v_arr[i]->wz;
-            mBufVbo[mBufVboLen++] = v_arr[i]->nx;
-            mBufVbo[mBufVboLen++] = v_arr[i]->ny;
-            mBufVbo[mBufVboLen++] = v_arr[i]->nz;
+            mBufVbo[mBufVboLen++] = vertex->wx;
+            mBufVbo[mBufVboLen++] = vertex->wy;
+            mBufVbo[mBufVboLen++] = vertex->wz;
+            mBufVbo[mBufVboLen++] = vertex->nx;
+            mBufVbo[mBufVboLen++] = vertex->ny;
+            mBufVbo[mBufVboLen++] = vertex->nz;
             // 0 = other, 1 = leaves, 3 = probably leaves, 5 = falling water, 7 = has its own light (flames, halos,
             // painted sky); +16 = character or object (scaled-down
             // model)
             mBufVbo[mBufVboLen++] = modernMaterial + (modernActor ? 16.0f : 0.0f);
         }
 
-        // struct RGBA *color = &v_arr[i]->color;
+        // struct RGBA *color = &vertex->color;
         // mBufVbo[mBufVboLen++] = color->r / 255.0f;
         // mBufVbo[mBufVboLen++] = color->g / 255.0f;
         // mBufVbo[mBufVboLen++] = color->b / 255.0f;
         // mBufVbo[mBufVboLen++] = color->a / 255.0f;
-    }
+    };
+    auto emitTriangle = [&](LoadedVertex* a, LoadedVertex* b, LoadedVertex* c) {
+        emit(a);
+        emit(b);
+        emit(c);
+        if (++mBufVboNumTris == MAX_TRI_BUFFER) {
+            Flush();
+        }
+    };
 
-    if (++mBufVboNumTris == MAX_TRI_BUFFER) {
-        // if (++mBufVbo_num_tris == 1) {
-        Flush();
+    LoadedVertex behind[3] = { *v1, *v2, *v3 };
+    const bool solid = !use_alpha || texture_edge || alpha_threshold;
+    const float rounding = mModernParams.shape[0];
+    if (modernActor && rounding > 0.0f && solid && !billboard && !ownLight &&
+        (mRsp->geometry_mode & G_LIGHTING) != 0) {
+        // The number of parts follows the distance of the whole model: triangles that meet must have the same
+        const float(*mv)[4] = mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1];
+        const float(*vp)[4] = mRsp->P_matrix;
+        const float depth = mv[3][0] * vp[0][3] + mv[3][1] * vp[1][3] + mv[3][2] * vp[2][3] + vp[3][3];
+        const float up = sqrtf(vp[0][1] * vp[0][1] + vp[1][1] * vp[1][1] + vp[2][1] * vp[2][1]);
+        const float pixels = up * (float)mRenderingState.viewport.height * 0.5f;
+        const float unit = pixels / std::max(depth, 1.0f);
+        const int parts = unit > 3.0f ? 4 : unit > 1.2f ? 3 : 2;
+        LoadedVertex curved[(ROUND_MAX_PARTS + 1) * (ROUND_MAX_PARTS + 2) / 2];
+        float deepest;
+        if (unit > 0.3f && RoundTriangle(v_arr, rounding, mModernLiving ? ROUND_SHARP_LIVING : ROUND_SHARP_OBJECT, parts, vp,
+                                         mModernParams.eye, AdjXForAspectRatio(1.0f), pixels, curved, deepest)) {
+            // The flat triangle stays behind its curve, where it keeps the outline of shapes that bend inwards
+            for (LoadedVertex& b : behind) {
+                const float back = deepest * 1.5f;
+                const float z = back * (vp[0][2] * vp[0][3] + vp[1][2] * vp[1][3] + vp[2][2] * vp[2][3]);
+                b.z = (b.z + z) / (b.w + back) * b.w;
+            }
+            for (int row = 0, at = 0; row < parts; row++) {
+                const int inRow = parts - row; // triangles that point the same way as the original one
+                for (int c = 0; c < inRow; c++) {
+                    emitTriangle(&curved[at + c], &curved[at + c + 1], &curved[at + inRow + 1 + c]);
+                    if (c + 1 < inRow) {
+                        emitTriangle(&curved[at + c + 1], &curved[at + inRow + 2 + c], &curved[at + inRow + 1 + c]);
+                    }
+                }
+                at += inRow + 1;
+            }
+        }
     }
+    emitTriangle(&behind[0], &behind[1], &behind[2]);
 }
 
 void Interpreter::GfxSpGeometryMode(uint32_t clear, uint32_t set) {
@@ -5111,7 +5493,10 @@ bool gfx_modern_handler_custom(F3DGfx** cmd0) {
             gfx->ModernWorldOpaqueEnd();
             break;
         case MODERN_UI_UPSCALE:
-            sModernUiUpscale = cmd->words.w1 == 2 ? UPSCALE_ROOM : cmd->words.w1 != 0 ? UPSCALE_TITLE : UPSCALE_OFF;
+            sModernUiUpscale = cmd->words.w1 <= UPSCALE_ICON ? (int)cmd->words.w1 : UPSCALE_OFF;
+            break;
+        case MODERN_LIVING:
+            gfx->mModernLiving = cmd->words.w1 != 0;
             break;
         default:
             break;
@@ -5847,6 +6232,7 @@ void Interpreter::ModernWorldBegin(const ModernSceneParams* params) {
         mModernParams.debug[0] = 0.0f; // counting only, no tint
     }
     mModernWorld = true;
+    mModernLiving = false;
     mModernView.valid = false;
     memset(mModernPrerender, 0, sizeof(mModernPrerender));
     if (mModernGroundDirty) {
@@ -6135,6 +6521,11 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
     }
 
     Flush();
+    if (sHdLoadMs > 25.0) {
+        SPDLOG_INFO("HD pictures: {} read in one frame, {:.0f} ms", sHdLoads, sHdLoadMs);
+    }
+    sHdLoads = 0;
+    sHdLoadMs = 0.0;
     // A world pass the display list did not close (e.g. a skipped frame) ends without post-processing
     mModernWorld = false;
     mGfxFrameBuffer = 0;
@@ -6474,6 +6865,21 @@ extern "C" void gfx_modern_set_texture_quality(int quality) {
         gfx_texture_cache_clear();
         gfx_shader_cache_clear();
     }
+}
+
+extern "C" size_t gfx_modern_open_hd_pictures(const char* path) {
+    const size_t count = Fast::HdOpen(path);
+    Fast::sHdWholes.clear();
+    Fast::sPanoramas.clear();
+    auto gfx = Fast::mInstance.lock();
+    if (gfx != nullptr && gfx->mRapi != nullptr) {
+        gfx->TextureCacheClear();
+    }
+    return count;
+}
+
+extern "C" void gfx_modern_collect_pictures(const char* path) {
+    Fast::HdCollect(path);
 }
 
 extern "C" void gfx_modern_set_ground(const float* vertices, size_t numTriangles) {

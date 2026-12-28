@@ -44,6 +44,7 @@ struct TextureData {
     uint32_t height;
     bool linear_filtering;
     uint8_t modern_class = 0; // modern renderer material class (ModernTextureClass)
+    uint8_t hd_scale = 1; // redrawn picture: how many times larger than the original
     bool crisp_alpha = false; // mostly fully transparent / fully opaque texels (logos, icons, cut-out art)
 };
 
@@ -88,6 +89,8 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     uint32_t NewTexture() override;
     void SelectTexture(int tile, uint32_t textureId) override;
     void UploadTexture(const uint8_t* rgba32Buf, uint32_t width, uint32_t height) override;
+    void UploadTextureHd(const uint8_t* rgba, uint32_t width, uint32_t height, const uint8_t* original,
+                         uint32_t originalWidth, uint32_t originalHeight) override;
     void SetSamplerParameters(int sampler, bool linear_filter, uint32_t cms, uint32_t cmt) override;
     void SetDepthTestAndMask(bool depth_test, bool z_upd) override;
     void SetCurrentPrimDepth(float depth) override;
@@ -178,6 +181,10 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     std::map<std::pair<uint64_t, uint64_t>, struct ShaderProgramD3D11> mShaderProgramPool;
 
     std::vector<struct TextureData> mTextures;
+    // Original of the redrawn picture being uploaded: the material hints are read from it
+    const uint8_t* mHdOriginal = nullptr;
+    uint32_t mHdOriginalWidth = 0;
+    uint32_t mHdOriginalHeight = 0;
     int mCurrentTile;
     uint32_t mCurrentTextureIds[SHADER_MAX_TEXTURES] = {};
 

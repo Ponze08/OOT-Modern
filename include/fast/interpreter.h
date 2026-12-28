@@ -210,6 +210,7 @@ struct TextureCacheValue {
     uint32_t texture_id;
     uint8_t cms, cmt;
     bool linear_filter;
+    bool redrawn = false; // shown larger than the original: always smoothed, also where the game asks for hard texels
 
     std::list<struct TextureCacheMapIter>::iterator lru_location;
 };
@@ -580,6 +581,7 @@ class Interpreter {
     void ModernWorldOpaqueEnd();
     void ModernInvalidateState();
     bool mModernWorld = false;
+    bool mModernLiving = false; // what is being drawn is a character or a creature, not an object
     bool mModernTextureQuality = false; // gfx_modern_set_texture_quality
     float mModernPrerender[4] = {};      // pre-rendered background of the current world pass (target uv)
     ModernSceneParams mModernParams{};
