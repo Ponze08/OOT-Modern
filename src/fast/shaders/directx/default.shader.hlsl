@@ -691,12 +691,15 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
             // Surface relief from the texture's luminance used as a height map (no tangents needed)
             uint mTw, mTh;
             g_texture0.GetDimensions(mTw, mTh);
-            // Sizes in texels of the game's own picture; a redrawn one has finer relief: half of those texels
+            // Sizes in texels of the game's own picture; a redrawn one has finer relief: half of those texels, down to
+            // an eighth in the pictures redrawn at 16x, as long as the pixels are small enough to show it
             float mHd = max(float(textures[0].flags >> 8), 1.0);
             float2 mTs = float2(mTw, mTh) / mHd;
-            float mStep = mHd > 1.0 ? 0.5 : 1.0;
-            float2 mTx = mStep / mTs;
             float2 mUv = tc0;
+            float2 mFoot = max(abs(ddx(mUv * mTs)), abs(ddy(mUv * mTs)));
+            float mTexelsPerPixel = max(max(mFoot.x, mFoot.y), 0.0001);
+            float mStep = mHd > 1.0 ? clamp(mTexelsPerPixel, min(2.0 / mHd, 0.5), 0.5) : 1.0;
+            float2 mTx = mStep / mTs;
             const float3 kLuma = float3(0.299, 0.587, 0.114);
             float mHl = dot(g_texture0.Sample(g_sampler0, mUv - float2(mTx.x, 0.0)).rgb, kLuma);
             float mHr = dot(g_texture0.Sample(g_sampler0, mUv + float2(mTx.x, 0.0)).rgb, kLuma);
@@ -705,8 +708,6 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
             float2 mDhDuv = float2(mHr - mHl, mHu - mHdn) * 0.5 / mTx;
             // Texels per pixel: where a texel is smaller than a pixel the one-texel differences alias into
             // sparkling normals, so the texture relief fades out with minification.
-            float2 mFoot = max(abs(ddx(mUv * mTs)), abs(ddy(mUv * mTs)));
-            float mTexelsPerPixel = max(max(mFoot.x, mFoot.y), 0.0001);
             float mReliefFade = saturate(1.6 - 0.6 * mTexelsPerPixel);
             float mDhdx = dot(mDhDuv, ddx(mUv)) * mReliefFade;
             float mDhdy = dot(mDhDuv, ddy(mUv)) * mReliefFade;
@@ -714,7 +715,8 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
             // each turned against the rows of the texture and faded out before it gets finer than ~2.5 pixels
             float mMag = saturate((1.0 / mTexelsPerPixel - 2.0) / 5.0);
             float mRough = saturate((abs(mHr - mHl) + abs(mHu - mHdn)) * 5.0 / mStep);
-            float mDetailAmount = mActor ? 0.0 : mMag * (0.45 + 0.55 * mRough);
+            // (little of it where the picture has its own fine detail)
+            float mDetailAmount = mActor ? 0.0 : mMag * (0.45 + 0.55 * mRough) * (mHd > 4.5 ? 0.3 : 1.0);
             float2 mQ = mUv * mTs;
             float3 mBand = saturate(1.0 - (float3(3.0, 7.3, 15.1) * mTexelsPerPixel - 0.15) / 0.25);
             float3 mG1 = ModernNoise(float2(0.8 * mQ.x - 0.6 * mQ.y, 0.6 * mQ.x + 0.8 * mQ.y) * 3.0) * mBand.x;
