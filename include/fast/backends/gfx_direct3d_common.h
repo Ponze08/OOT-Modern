@@ -150,6 +150,9 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
 
     HMODULE mCompilerModule;
     pD3DCompile mD3dCompile;
+    // Compiles a shader, or takes it from those compiled the other times the game was played
+    HRESULT CompileShader(const char* source, size_t length, const D3D_SHADER_MACRO* macros, const char* entry,
+                          const char* target, UINT flags, ID3DBlob** out, ID3DBlob** errors);
 
     uint32_t mMsaaNumQualityLevels[D3D11_MAX_MULTISAMPLE_SAMPLE_COUNT];
 

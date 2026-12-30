@@ -110,8 +110,9 @@ bool HdContains(uint64_t hash) {
 bool HdLoad(uint64_t hash, HdPicture& out) {
     std::lock_guard lock(sMutex);
     const Entry* e = Find(hash);
+    const uint32_t channels = e != nullptr ? e->channels & 0xFF : 0;
     if (e == nullptr || e->width == 0 || e->height == 0 || e->width > kMaxSide || e->height > kMaxSide ||
-        (e->channels != 3 && e->channels != 4) || e->bytes > (uint32_t)INT32_MAX) {
+        (channels != 3 && channels != 4) || e->bytes > (uint32_t)INT32_MAX) {
         return false;
     }
     std::vector<char> packed(e->bytes);
@@ -125,8 +126,9 @@ bool HdLoad(uint64_t hash, HdPicture& out) {
     const size_t pixels = (size_t)e->width * e->height;
     out.width = e->width;
     out.height = e->height;
+    out.material = (uint16_t)(e->channels >> 8);
     out.rgba.resize(pixels * 4);
-    if (e->channels == 4) {
+    if (channels == 4) {
         const int size = stbi_zlib_decode_buffer(reinterpret_cast<char*>(out.rgba.data()), (int)out.rgba.size(),
                                                  packed.data(), (int)packed.size());
         return size == (int)out.rgba.size();

@@ -52,7 +52,20 @@ endif()
 
 #=================== STB ===================
 set(STB_DIR ${CMAKE_BINARY_DIR}/_deps/stb)
-file(DOWNLOAD "https://github.com/nothings/stb/raw/0bc88af4de5fb022db643c2d8e549a0927749354/stb_image.h" "${STB_DIR}/stb_image.h")
+# Only once: without a connection, a new download would leave an empty file in the place of the good one
+set(STB_SIZE 0)
+if(EXISTS "${STB_DIR}/stb_image.h")
+    file(SIZE "${STB_DIR}/stb_image.h" STB_SIZE)
+endif()
+if(STB_SIZE EQUAL 0)
+    file(DOWNLOAD "https://github.com/nothings/stb/raw/0bc88af4de5fb022db643c2d8e549a0927749354/stb_image.h"
+         "${STB_DIR}/stb_image.h.part" STATUS STB_STATUS)
+    list(GET STB_STATUS 0 STB_ERROR)
+    if(NOT STB_ERROR EQUAL 0)
+        message(FATAL_ERROR "stb_image.h could not be downloaded: ${STB_STATUS}")
+    endif()
+    file(RENAME "${STB_DIR}/stb_image.h.part" "${STB_DIR}/stb_image.h")
+endif()
 file(WRITE "${STB_DIR}/stb_impl.c" "#define STB_IMAGE_IMPLEMENTATION\n#include \"stb_image.h\"")
 
 add_library(stb STATIC)

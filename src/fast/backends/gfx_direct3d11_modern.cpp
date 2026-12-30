@@ -9,6 +9,10 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <windows.h>
@@ -25,6 +29,7 @@
 #include "fast/backends/gfx_direct3d_common.h"
 #define DECLARE_GFX_DXGI_FUNCTIONS
 #include "fast/backends/gfx_dxgi.h"
+#include "ship/Context.h"
 #include "spdlog/spdlog.h"
 
 using Microsoft::WRL::ComPtr;
@@ -65,6 +70,7 @@ struct ModernWorldCB {
     float pointColor[8][4];
     float pointInfo[4];
     float debug[4];
+    float gameLight[5][4];
 };
 
 struct ModernShadowCB {
@@ -1643,13 +1649,125 @@ bool GfxRenderingAPIDX11::ModernSetTextureQuality(int quality) {
     return true;
 }
 
+namespace {
+
+// Shaders already compiled, kept in a file next to the settings: compiling one takes a good part of a second, and the
+// game would stop at every new kind of surface each time it is played. Records one after the other:
+// { u32 magic; u32 bytes; u64 key; } and the compiled shader. The key is that of the source, so an old file does no harm.
+class ShaderCache {
+  public:
+    const std::vector<uint8_t>* Find(uint64_t key) {
+        Open();
+        const auto it = mShaders.find(key);
+        return it != mShaders.end() ? &it->second : nullptr;
+    }
+
+    void Add(uint64_t key, const void* data, size_t size) {
+        const uint8_t* bytes = (const uint8_t*)data;
+        mShaders[key].assign(bytes, bytes + size);
+        if (std::ofstream file(mPath, std::ios::binary | std::ios::app); file) {
+            const Record record = { MAGIC, (uint32_t)size, key };
+            file.write((const char*)&record, sizeof(record));
+            file.write((const char*)bytes, size);
+        }
+    }
+
+  private:
+    static constexpr uint32_t MAGIC = 0x31444853; // SHD1
+    static constexpr size_t TOO_BIG = 64 * 1024 * 1024;
+    struct Record {
+        uint32_t magic;
+        uint32_t bytes;
+        uint64_t key;
+    };
+
+    void Open() {
+        if (!mPath.empty()) {
+            return;
+        }
+        mPath = Ship::Context::GetPathRelativeToAppDirectory("oot-modern-shaders.bin");
+        std::error_code error;
+        const auto size = std::filesystem::file_size(mPath, error);
+        if (error) {
+            return;
+        }
+        std::vector<uint8_t> all;
+        if (size <= TOO_BIG) {
+            all.resize((size_t)size);
+            std::ifstream file(mPath, std::ios::binary);
+            file.read((char*)all.data(), all.size());
+            all.resize((size_t)file.gcount());
+        }
+        size_t at = 0;
+        while (at + sizeof(Record) <= all.size()) {
+            Record record;
+            memcpy(&record, &all[at], sizeof(record));
+            const size_t start = at + sizeof(record);
+            uint32_t inside = 0; // a compiled shader tells its own length
+            if (record.magic != MAGIC || record.bytes < 32 || record.bytes > all.size() - start ||
+                memcmp(&all[start], "DXBC", 4) != 0 ||
+                (memcpy(&inside, &all[start + 24], sizeof(inside)), inside != record.bytes)) {
+                break;
+            }
+            mShaders[record.key].assign(all.begin() + start, all.begin() + start + record.bytes);
+            at = start + record.bytes;
+        }
+        if (at != size) { // the game was closed while writing, or too many versions: what follows could not be read
+            std::filesystem::resize_file(mPath, at, error);
+        }
+        SPDLOG_INFO("Modern renderer: {} shaders already compiled", mShaders.size());
+    }
+
+    std::string mPath;
+    std::unordered_map<uint64_t, std::vector<uint8_t>> mShaders;
+};
+
+ShaderCache sShaderCache;
+
+} // namespace
+
+HRESULT GfxRenderingAPIDX11::CompileShader(const char* source, size_t length, const D3D_SHADER_MACRO* macros,
+                                           const char* entry, const char* target, UINT flags, ID3DBlob** out,
+                                           ID3DBlob** errors) {
+    uint64_t key = 0xCBF29CE484222325ull ^ flags;
+    auto add = [&key](const char* text, size_t size) {
+        for (size_t i = 0; i <= size; i++) { // the final zero keeps the parts apart
+            key = (key ^ (uint8_t)(i < size ? text[i] : 0)) * 0x100000001B3ull;
+        }
+    };
+    add(source, length);
+    add(entry, strlen(entry));
+    add(target, strlen(target));
+    for (const D3D_SHADER_MACRO* macro = macros; macro != nullptr && macro->Name != nullptr; macro++) {
+        add(macro->Name, strlen(macro->Name));
+        add(macro->Definition, strlen(macro->Definition));
+    }
+    static const auto createBlob =
+        (HRESULT(WINAPI*)(SIZE_T, ID3DBlob**))GetProcAddress(mCompilerModule, "D3DCreateBlob");
+    if (createBlob != nullptr) {
+        if (const std::vector<uint8_t>* known = sShaderCache.Find(key);
+            known != nullptr && SUCCEEDED(createBlob(known->size(), out))) {
+            memcpy((*out)->GetBufferPointer(), known->data(), known->size());
+            return S_OK;
+        }
+    }
+    const auto start = std::chrono::steady_clock::now();
+    const HRESULT hr = mD3dCompile(source, length, nullptr, macros, nullptr, entry, target, flags, 0, out, errors);
+    if (SUCCEEDED(hr) && createBlob != nullptr) {
+        sShaderCache.Add(key, (*out)->GetBufferPointer(), (*out)->GetBufferSize());
+        SPDLOG_INFO("Modern renderer: {} compiled in {:.0f} ms", entry,
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    }
+    return hr;
+}
+
 ComPtr<ID3DBlob> GfxRenderingAPIDX11::ModernCompile(const char* source, const char* entry, const char* target,
                                                     bool msaa) {
     const D3D_SHADER_MACRO macros[] = { { "MODERN_MSAA", msaa ? "1" : "0" }, { nullptr, nullptr } };
     ComPtr<ID3DBlob> blob;
     ComPtr<ID3DBlob> errors;
-    HRESULT hr = mD3dCompile(source, strlen(source), nullptr, macros, nullptr, entry, target,
-                             D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, blob.GetAddressOf(), errors.GetAddressOf());
+    HRESULT hr = CompileShader(source, strlen(source), macros, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3,
+                               blob.GetAddressOf(), errors.GetAddressOf());
     if (FAILED(hr)) {
         SPDLOG_ERROR("Modern renderer: {} did not compile: {}", entry,
                      errors != nullptr ? (const char*)errors->GetBufferPointer() : "");
@@ -2553,6 +2671,7 @@ void GfxRenderingAPIDX11::ModernBeginWorld(const ModernSceneParams& params, cons
     memcpy(cb.pointColor, params.pointColor, sizeof(cb.pointColor));
     memcpy(cb.pointInfo, params.pointInfo, sizeof(cb.pointInfo));
     memcpy(cb.debug, params.debug, sizeof(cb.debug));
+    memcpy(cb.gameLight, params.gameLight, sizeof(cb.gameLight));
 
     ModernUpdateBuffer(mModernWorldCb.Get(), &cb, sizeof(cb));
     ModernResetStateCache();

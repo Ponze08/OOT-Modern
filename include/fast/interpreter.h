@@ -88,6 +88,7 @@ enum class ShaderOpts {
 #define SHADER_OPT(opt) ((uint64_t)(1 << static_cast<int>(ShaderOpts::opt)))
 // Modern renderer world geometry (above the 16-bit shader id that starts at bit 17).
 constexpr uint64_t SHADER_OPT_MODERN = (uint64_t)1 << 40;
+constexpr uint64_t SHADER_OPT_CHARACTER = (uint64_t)1 << 42; // with the one above: skin, cloth, hair...
 // Everything else (2D rectangles, interface, pre-rendered backgrounds) while the modern texture quality is on:
 // magnified textures are reconstructed sharply and cut-out art keeps crisp edges.
 constexpr uint64_t SHADER_OPT_UI_SHARP = (uint64_t)1 << 41;
@@ -120,6 +121,7 @@ struct CCFeatures {
     bool opt_grayscale;
     bool opt_prim_depth;
     bool opt_modern;
+    bool opt_character;
     bool opt_ui_sharp;
     bool usedTextures[2];
     bool used_masks[2];
@@ -211,6 +213,7 @@ struct TextureCacheValue {
     uint8_t cms, cmt;
     bool linear_filter;
     bool redrawn = false; // shown larger than the original: always smoothed, also where the game asks for hard texels
+    uint16_t material = 0; // what a character's picture is made of (HdPicture::material)
 
     std::list<struct TextureCacheMapIter>::iterator lru_location;
 };
@@ -231,6 +234,8 @@ struct LoadedVertex {
     // Modern renderer: world position and normal (zero when the vertex carries a colour instead of a normal)
     float wx, wy, wz;
     float nx, ny, nz;
+    float lx, ly, lz; // position on the part of the body the vertex belongs to, in world units
+    const F3DVtx* source;
 };
 
 struct RawTexMetadata {
@@ -359,6 +364,7 @@ struct ColorCombiner {
     bool usedTextures[2];
     struct ShaderProgram* prg[16];
     uint8_t shader_input_mapping[2][7];
+    ColorCombiner* character = nullptr; // the same, for the shaders of the characters
 };
 
 struct RenderingState {
@@ -474,6 +480,7 @@ class Interpreter {
                       uint32_t cmt, uint32_t maskt, uint32_t shiftt, uint32_t cms, uint32_t masks, uint32_t shifts);
     void GfxDpSetTileSize(uint8_t tile, uint16_t uls, uint16_t ult, uint16_t lrs, uint16_t lrt);
     void GfxDpLoadTlut(uint8_t tile, uint32_t high_index);
+    void LoadPalette(uint16_t tmem, uint32_t high_index, uint32_t byteCount, const uint8_t* src, const uint8_t* address);
     void GfxDpLoadBlock(uint8_t tile, uint32_t uls, uint32_t ult, uint32_t lrs, uint32_t dxt);
     void GfxDpLoadTile(uint8_t tile, uint32_t uls, uint32_t ult, uint32_t lrs, uint32_t lrt);
     void GfxDpSetCombineMode(uint32_t rgb, uint32_t alpha, uint32_t rgb_cyc2, uint32_t alpha_cyc2);
@@ -581,7 +588,7 @@ class Interpreter {
     void ModernWorldOpaqueEnd();
     void ModernInvalidateState();
     bool mModernWorld = false;
-    bool mModernLiving = false; // what is being drawn is a character or a creature, not an object
+    int mModernLiving = 0; // what is being drawn: 0 object, 1 person, 2 Zora or Goron, 3 creature
     bool mModernTextureQuality = false; // gfx_modern_set_texture_quality
     float mModernPrerender[4] = {};      // pre-rendered background of the current world pass (target uv)
     ModernSceneParams mModernParams{};

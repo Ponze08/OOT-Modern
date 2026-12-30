@@ -45,6 +45,8 @@ typedef struct ModernSceneParams {
     float cinema[4];      // x: depth of field strength (cutscenes; 0 off), y: focus distance (0: autofocus),
                           // z, w: unused
     float shape[4];       // x: how much the models of characters and objects are rounded (0 off, 1 full)
+    float gameLight[5][4]; // the lights the game shades the characters with: colour from everywhere, then direction and
+                           // colour of the key light and of the other one
     float debug[4];       // x: 1 tints surfaces recognised as foliage (QA only)
 } ModernSceneParams;
 

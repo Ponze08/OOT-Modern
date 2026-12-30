@@ -15,6 +15,8 @@
 #include <map>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
+#include <array>
 #include <vector>
 #include <list>
 #include <stack>
@@ -87,7 +89,7 @@ static UcodeHandlers ucode_handler_index = ucode_f3dex2;
 // - the pictures of pre-rendered rooms (S2DEX backgrounds)
 constexpr int MODERN_UI_UPSCALE = 4;
 // G_MODERN: what follows is a character or a creature, or an object (Rounded Models)
-constexpr int MODERN_LIVING = 5;
+constexpr int MODERN_LIVING = 5; // 0 object, 1 person, 2 bare skin of its own colour (Zoras, Gorons), 3 creature
 
 // QA (Modern render debug mode 5): world triangles counted by why they miss the modern path, logged once a second.
 // 0 modern, 1 no depth test, 2 primitive depth, 3 framebuffer, 4 orthographic, 5 rectangle, 6 invisible
@@ -99,6 +101,7 @@ static uint32_t sQaFrames = 0;
 enum ModernUpscaleMode { UPSCALE_OFF, UPSCALE_TITLE, UPSCALE_ROOM, UPSCALE_ICON };
 static int sModernUiUpscale = UPSCALE_OFF;
 static bool sPictureRedrawn = false; // the picture just uploaded is larger than the original
+static uint16_t sPictureMaterial = 0; // what it is made of
 // Redrawn pictures read during this frame, and the time it took
 static int sHdLoads = 0;
 static double sHdLoadMs = 0.0;
@@ -810,6 +813,7 @@ bool FindHdPicture(Interpreter* gfx, int tile, const uint8_t* rgba, uint32_t wid
                 }
                 out.width = width * scale;
                 out.height = height * scale;
+                out.material = whole->picture.material;
                 out.rgba.resize((size_t)out.width * out.height * 4);
                 for (uint32_t r = 0; r < out.height; r++) {
                     memcpy(&out.rgba[(size_t)r * out.width * 4],
@@ -844,6 +848,7 @@ void UploadTextureUi(Interpreter* gfx, int tile, const uint8_t* rgba, uint32_t w
         }
         rapi->UploadTextureHd(hd.rgba.data(), hd.width, hd.height, rgba, width, height);
         sPictureRedrawn = true;
+        sPictureMaterial = hd.material;
         sHdLoads++;
         sHdLoadMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         return;
@@ -2162,6 +2167,7 @@ void Interpreter::ImportTexture(int i, int tile, bool importReplacement) {
     }
 
     sPictureRedrawn = false;
+    sPictureMaterial = 0;
     switch (fmt) {
         case G_IM_FMT_RGBA:
             if (siz == G_IM_SIZ_16b) {
@@ -2219,6 +2225,7 @@ void Interpreter::ImportTexture(int i, int tile, bool importReplacement) {
     }
     if (mRenderingState.mTextures[i] != nullptr) {
         mRenderingState.mTextures[i]->second.redrawn = sPictureRedrawn;
+        mRenderingState.mTextures[i]->second.material = sPictureMaterial;
     }
 }
 
@@ -2409,7 +2416,159 @@ void Interpreter::AdjustWidthHeightForScale(uint32_t& width, uint32_t& height, u
     }
 }
 
+namespace {
+
+// The normals of the characters, worked out the first time a part of a body is drawn. Where the faces of a body meet at a
+// gentle angle each may have its own normal, and the shape shows its triangles: there the corner takes the mean, while
+// sharp edges stay sharp. Bodies painted on their points have colours in the place of normals: theirs come from the
+// triangles.
+class BodyNormals {
+  public:
+    using Normal = std::array<float, 3>;
+
+    // The normals of `count` points, or nullptr when they are not known (or change: the horses bend their own skin)
+    // `bare`: a body without clothes, where no edge is meant
+    const Normal* Load(const F3DVtx* vertices, size_t count, bool lit, bool bare) {
+        if (mBlocks.size() > 20000 || mTriangles.size() > 60000) { // models that are gone
+            mBlocks.clear();
+            mCorners.clear();
+            mSpots.clear();
+            mTriangles.clear();
+        }
+        Block& block = mBlocks[(uint64_t)(uintptr_t)vertices ^ (uint64_t)count << 48 ^ (uint64_t)lit << 56];
+        const size_t size = count * sizeof(F3DVtx);
+        if (block.bytes.empty()) {
+            const uint8_t* bytes = (const uint8_t*)vertices;
+            block.bytes.assign(bytes, bytes + size);
+            block.normals.resize(count);
+            for (size_t i = 0; i < count && lit; i++) {
+                Join(Find(&vertices[i], true), Given(&vertices[i]));
+            }
+        } else if (!block.changes && memcmp(block.bytes.data(), vertices, size) != 0) {
+            block.changes = true;
+        }
+        if (block.changes) {
+            return nullptr;
+        }
+        if (block.version != mVersion) {
+            block.version = mVersion;
+            for (size_t i = 0; i < count; i++) {
+                block.normals[i] = lit ? Mean(Find(&vertices[i], true), Given(&vertices[i]), bare ? 0.3f : 0.5f)
+                                       : Mean(Find(&vertices[i], false), mCorners[&vertices[i]], 0.3f);
+            }
+        }
+        return block.normals.data();
+    }
+
+    // A triangle of a painted body
+    void Add(const F3DVtx* a, const F3DVtx* b, const F3DVtx* c) {
+        const uint64_t triangle = (uint64_t)(uintptr_t)a * 0x9E3779B97F4A7C15ull ^
+                                  (uint64_t)(uintptr_t)b * 0xC2B2AE3D27D4EB4Full ^ (uint64_t)(uintptr_t)c;
+        if (!mTriangles.insert(triangle).second) {
+            return;
+        }
+        float p[2][3];
+        for (int i = 0; i < 3; i++) {
+            p[0][i] = (float)(b->v.ob[i] - a->v.ob[i]);
+            p[1][i] = (float)(c->v.ob[i] - a->v.ob[i]);
+        }
+        const Normal face = { p[0][1] * p[1][2] - p[0][2] * p[1][1], p[0][2] * p[1][0] - p[0][0] * p[1][2],
+                              p[0][0] * p[1][1] - p[0][1] * p[1][0] };
+        if (Dot(face, face) <= 0.0f) {
+            return;
+        }
+        for (const F3DVtx* vertex : { a, b, c }) {
+            Normal& own = mCorners[vertex];
+            for (int i = 0; i < 3; i++) {
+                own[i] += face[i];
+            }
+            Find(vertex, false).normals.push_back(face);
+        }
+        mVersion++;
+    }
+
+  private:
+    // The corners of a model in the same place are one, although each may have its own colour or picture
+    struct Spot {
+        const F3DVtx* first;
+        std::vector<Normal> normals;
+    };
+    struct Block {
+        std::vector<uint8_t> bytes;
+        std::vector<Normal> normals;
+        uint64_t version = 0;
+        bool changes = false;
+    };
+
+    static float Dot(const Normal& a, const Normal& b) {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    }
+
+    static Normal Given(const F3DVtx* vertex) {
+        return { (float)vertex->n.n[0], (float)vertex->n.n[1], (float)vertex->n.n[2] };
+    }
+
+    void Join(Spot& spot, const Normal& normal) {
+        for (const Normal& other : spot.normals) {
+            if (Dot(other, normal) > 0.999f * sqrtf(Dot(other, other) * Dot(normal, normal))) {
+                return;
+            }
+        }
+        spot.normals.push_back(normal);
+        mVersion++;
+    }
+
+    // As long as a normal of the game (127), which the lights expect
+    static Normal Mean(const Spot& spot, const Normal& own, float limit) {
+        Normal sum = {};
+        const float length = Dot(own, own);
+        for (const Normal& normal : spot.normals) {
+            if (Dot(normal, own) > limit * sqrtf(length * Dot(normal, normal))) {
+                for (int i = 0; i < 3; i++) {
+                    sum[i] += normal[i];
+                }
+            }
+        }
+        const float size = sqrtf(Dot(sum, sum));
+        if (size <= 0.0f) {
+            return own;
+        }
+        for (float& x : sum) {
+            x *= 127.0f / size;
+        }
+        return sum;
+    }
+
+    Spot& Find(const F3DVtx* vertex, bool lit) {
+        const uint64_t place = (uint64_t)(uint16_t)vertex->v.ob[0] | (uint64_t)(uint16_t)vertex->v.ob[1] << 16 |
+                               (uint64_t)(uint16_t)vertex->v.ob[2] << 32 | (uint64_t)lit << 48;
+        std::list<Spot>& spots = mSpots[place];
+        for (Spot& spot : spots) {
+            if (std::abs((intptr_t)vertex - (intptr_t)spot.first) < (intptr_t)(512 * sizeof(F3DVtx))) {
+                return spot;
+            }
+        }
+        spots.push_back({ vertex, {} });
+        return spots.back();
+    }
+
+    uint64_t mVersion = 1;
+    std::unordered_map<uint64_t, Block> mBlocks;
+    std::unordered_map<const F3DVtx*, Normal> mCorners;
+    std::unordered_map<uint64_t, std::list<Spot>> mSpots;
+    std::unordered_set<uint64_t> mTriangles;
+};
+
+BodyNormals sBodyNormals;
+
+} // namespace
+
 void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx* vertices) {
+    const bool lit = (mRsp->geometry_mode & G_LIGHTING) != 0;
+    const BodyNormals::Normal* bodyNormals = nullptr;
+    if (mModernWorld && mModernLiving != 0 && vertices != nullptr && n_vertices > 0) {
+        bodyNormals = sBodyNormals.Load(vertices, n_vertices, lit, mModernLiving == 2);
+    }
     for (size_t i = 0; i < n_vertices; i++, dest_index++) {
         const F3DVtx_t* v = &vertices[i].v;
         const F3DVtx_tn* vn = &vertices[i].n;
@@ -2418,6 +2577,11 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
         if (v == nullptr) {
             return;
         }
+        d->source = bodyNormals != nullptr ? &vertices[i] : nullptr;
+        const BodyNormals::Normal normal =
+            bodyNormals != nullptr
+                ? bodyNormals[i]
+                : BodyNormals::Normal{ (float)vn->n[0], (float)vn->n[1], (float)vn->n[2] };
 
         float x = v->ob[0] * mRsp->MP_matrix[0][0] + v->ob[1] * mRsp->MP_matrix[1][0] +
                   v->ob[2] * mRsp->MP_matrix[2][0] + mRsp->MP_matrix[3][0];
@@ -2434,10 +2598,15 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
             d->wy = v->ob[0] * mv[0][1] + v->ob[1] * mv[1][1] + v->ob[2] * mv[2][1] + mv[3][1];
             d->wz = v->ob[0] * mv[0][2] + v->ob[1] * mv[1][2] + v->ob[2] * mv[2][2] + mv[3][2];
             d->nx = d->ny = d->nz = 0.0f;
-            if (mRsp->geometry_mode & G_LIGHTING) {
-                float nx = vn->n[0] * mv[0][0] + vn->n[1] * mv[1][0] + vn->n[2] * mv[2][0];
-                float ny = vn->n[0] * mv[0][1] + vn->n[1] * mv[1][1] + vn->n[2] * mv[2][1];
-                float nz = vn->n[0] * mv[0][2] + vn->n[1] * mv[1][2] + vn->n[2] * mv[2][2];
+            // The detail of skin and clothes follows the body: it is drawn on the part, at the size it has in the world
+            const float scale = sqrtf(mv[0][0] * mv[0][0] + mv[0][1] * mv[0][1] + mv[0][2] * mv[0][2]);
+            d->lx = v->ob[0] * scale;
+            d->ly = v->ob[1] * scale;
+            d->lz = v->ob[2] * scale;
+            if (lit || bodyNormals != nullptr) {
+                float nx = normal[0] * mv[0][0] + normal[1] * mv[1][0] + normal[2] * mv[2][0];
+                float ny = normal[0] * mv[0][1] + normal[1] * mv[1][1] + normal[2] * mv[2][1];
+                float nz = normal[0] * mv[0][2] + normal[1] * mv[1][2] + normal[2] * mv[2][2];
                 float len = sqrtf(nx * nx + ny * ny + nz * nz);
                 if (len > 0.0001f) {
                     d->nx = nx / len;
@@ -2502,7 +2671,7 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
 
                     // Adjust intensity based on surface normal and sum up total
                     float total_intensity =
-                        light_intensity[0] * vn->n[0] + light_intensity[1] * vn->n[1] + light_intensity[2] * vn->n[2];
+                        light_intensity[0] * normal[0] + light_intensity[1] * normal[1] + light_intensity[2] * normal[2];
                     total_intensity = std::clamp(total_intensity, -1.0f, 1.0f);
 
                     // Attenuate intensity based on attenuation values.
@@ -2516,9 +2685,9 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
                                         1.0f;
                     intensity = total_intensity / attenuation;
                 } else {
-                    intensity += vn->n[0] * mRsp->current_lights_coeffs[i][0];
-                    intensity += vn->n[1] * mRsp->current_lights_coeffs[i][1];
-                    intensity += vn->n[2] * mRsp->current_lights_coeffs[i][2];
+                    intensity += normal[0] * mRsp->current_lights_coeffs[i][0];
+                    intensity += normal[1] * mRsp->current_lights_coeffs[i][1];
+                    intensity += normal[2] * mRsp->current_lights_coeffs[i][2];
                     intensity /= 127.0f;
                 }
                 if (intensity > 0.0f) {
@@ -2534,12 +2703,12 @@ void Interpreter::GfxSpVertex(size_t n_vertices, size_t dest_index, const F3DVtx
 
             if (mRsp->geometry_mode & G_TEXTURE_GEN) {
                 float dotx = 0, doty = 0;
-                dotx += vn->n[0] * mRsp->current_lookat_coeffs[0][0];
-                dotx += vn->n[1] * mRsp->current_lookat_coeffs[0][1];
-                dotx += vn->n[2] * mRsp->current_lookat_coeffs[0][2];
-                doty += vn->n[0] * mRsp->current_lookat_coeffs[1][0];
-                doty += vn->n[1] * mRsp->current_lookat_coeffs[1][1];
-                doty += vn->n[2] * mRsp->current_lookat_coeffs[1][2];
+                dotx += normal[0] * mRsp->current_lookat_coeffs[0][0];
+                dotx += normal[1] * mRsp->current_lookat_coeffs[0][1];
+                dotx += normal[2] * mRsp->current_lookat_coeffs[0][2];
+                doty += normal[0] * mRsp->current_lookat_coeffs[1][0];
+                doty += normal[1] * mRsp->current_lookat_coeffs[1][1];
+                doty += normal[2] * mRsp->current_lookat_coeffs[1][2];
 
                 dotx /= 127.0f;
                 doty /= 127.0f;
@@ -2756,6 +2925,9 @@ static bool RoundTriangle(LoadedVertex* const v[3], float strength, float sharp,
             p->nx = n[0];
             p->ny = n[1];
             p->nz = n[2];
+            p->lx = mix(&LoadedVertex::lx);
+            p->ly = mix(&LoadedVertex::ly);
+            p->lz = mix(&LoadedVertex::lz);
             p->color = { mixColor(&RGBA::r), mixColor(&RGBA::g), mixColor(&RGBA::b), mixColor(&RGBA::a) };
         }
     }
@@ -2769,6 +2941,11 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     struct LoadedVertex* v_arr[3] = { v1, v2, v3 };
 
     // if (rand()%2) return;
+
+    if (mModernWorld && mModernLiving && !is_rect && (mRsp->geometry_mode & (G_LIGHTING | G_SHADE)) == G_SHADE &&
+        v1->source != nullptr && v2->source != nullptr && v3->source != nullptr) {
+        sBodyNormals.Add(v1->source, v2->source, v3->source);
+    }
 
     // Modern renderer: opaque, depth-writing world triangles cast sun shadows, including those outside the view.
     // Indoors only characters and objects (geometry the game lights) cast: the room's own shell would put the whole
@@ -3238,6 +3415,25 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
         return;
     }
 
+    // Characters have shaders of their own, for their skin, hair and clothes. `painted`: they are shaded by the colours of
+    // their points, without the lights of the game
+    bool painted = false;
+    if (modernActor && mModernLiving != 0 && !ownLight && (!use_alpha || texture_edge || alpha_threshold) &&
+        (mRsp->geometry_mode & (G_LIGHTING | G_SHADE)) == G_SHADE) {
+        for (uint8_t input : comb->shader_input_mapping[0]) {
+            painted |= input == G_CCMUX_SHADE;
+        }
+    }
+    const bool character = modernActor && mModernLiving != 0 && !ownLight &&
+                           ((mRsp->geometry_mode & G_LIGHTING) != 0 || painted);
+    if (character) {
+        if (comb->character == nullptr) {
+            key.options |= SHADER_OPT_CHARACTER;
+            comb->character = LookupOrCreateColorCombiner(key);
+        }
+        comb = comb->character;
+    }
+
     struct ShaderProgram* prg = comb->prg[tm];
     if (prg == NULL) {
         comb->prg[tm] = prg =
@@ -3292,6 +3488,30 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
             const float p[3] = { vertex->wx, vertex->wy, vertex->wz };
             mModernFoliage.insert(mModernFoliage.end(), p, p + 3);
         }
+    }
+
+    // Characters: what this part of them is made of (scripts/hd/hd_materials.py). 15: no picture, the shader goes by the
+    // colour; polished parts show a picture of what they reflect
+    float modernSurface = modernMaterial + (modernActor ? 16.0f : 0.0f);
+    if (character) {
+        // Without a known picture: the bare skin of Zoras and Gorons, the hide of creatures, or by the colour
+        const int unknown = mModernLiving == 2 ? 1 : mModernLiving == 3 ? 6 : 15;
+        int made = unknown, strands = 0;
+        if ((mRsp->geometry_mode & G_TEXTURE_GEN) != 0) {
+            made = 5;
+        } else {
+            for (int t = 0; t < 2; t++) {
+                if (comb->usedTextures[t] && mRenderingState.mTextures[t] != nullptr &&
+                    mRenderingState.mTextures[t]->second.redrawn) {
+                    made = mRenderingState.mTextures[t]->second.material & 0xF;
+                    strands = mRenderingState.mTextures[t]->second.material >> 8 & 0xF;
+                    if (made != 0) {
+                        break;
+                    }
+                }
+            }
+        }
+        modernSurface += 32.0f + 64.0f * made + 1024.0f * strands + (painted ? 16384.0f : 0.0f);
     }
 
     auto emit = [&](LoadedVertex* vertex) {
@@ -3446,9 +3666,12 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
             mBufVbo[mBufVboLen++] = vertex->ny;
             mBufVbo[mBufVboLen++] = vertex->nz;
             // 0 = other, 1 = leaves, 3 = probably leaves, 5 = falling water, 7 = has its own light (flames, halos,
-            // painted sky); +16 = character or object (scaled-down
-            // model)
-            mBufVbo[mBufVboLen++] = modernMaterial + (modernActor ? 16.0f : 0.0f);
+            // painted sky); +16 = character or object (scaled-down model); +32 = lit character: 64 * what it is made
+            // of + 1024 * direction of its strands; +16384 = painted, without the lights of the game
+            mBufVbo[mBufVboLen++] = modernSurface;
+            mBufVbo[mBufVboLen++] = vertex->lx;
+            mBufVbo[mBufVboLen++] = vertex->ly;
+            mBufVbo[mBufVboLen++] = vertex->lz;
         }
 
         // struct RGBA *color = &vertex->color;
@@ -3470,7 +3693,7 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
     const bool solid = !use_alpha || texture_edge || alpha_threshold;
     const float rounding = mModernParams.shape[0];
     if (modernActor && rounding > 0.0f && solid && !billboard && !ownLight &&
-        (mRsp->geometry_mode & G_LIGHTING) != 0) {
+        ((mRsp->geometry_mode & G_LIGHTING) != 0 || painted)) {
         // The number of parts follows the distance of the whole model: triangles that meet must have the same
         const float(*mv)[4] = mRsp->modelview_matrix_stack[mRsp->modelview_matrix_stack_size - 1];
         const float(*vp)[4] = mRsp->P_matrix;
@@ -3744,6 +3967,26 @@ void Interpreter::GfxDpLoadTlut(uint8_t tile, uint32_t high_index) {
     uint32_t entryCount = high_index + 1;
     uint32_t byteCount = entryCount * 2;
 
+    // Many palettes have fewer colours than the game asks for. On the console what follows them in memory was read too;
+    // here that may not be memory of the game at all, and reading it closed the game now and then
+    std::array<uint8_t, 512> whole;
+    const std::shared_ptr<Texture>& palette = mRdp->texture_to_load.raw_tex_metadata.resource;
+    if (tmem >= 256 && palette != nullptr && palette->ImageData != nullptr && src >= palette->ImageData &&
+        src < palette->ImageData + palette->ImageDataSize) {
+        const size_t there = palette->ImageData + palette->ImageDataSize - src;
+        if (there < std::min<size_t>(byteCount, whole.size())) {
+            whole.fill(0);
+            memcpy(whole.data(), src, there);
+            LoadPalette(tmem, high_index, byteCount, whole.data(), src);
+            return;
+        }
+    }
+    LoadPalette(tmem, high_index, byteCount, src, src);
+}
+
+// `address`: where the palette is, which tells it from the others in the cache
+void Interpreter::LoadPalette(uint16_t tmem, uint32_t high_index, uint32_t byteCount, const uint8_t* src,
+                              const uint8_t* address) {
     if (tmem >= 256) {
         // N64 TMEM palette area starts at tmem word 256. Each CI4 palette = 16 entries = 16 tmem words.
         uint32_t paletteByteOffset = (tmem - 256) * 2;
@@ -3754,26 +3997,26 @@ void Interpreter::GfxDpLoadTlut(uint8_t tile, uint32_t high_index) {
             memcpy(mRdp->palette_staging[1], src + 256, 256);
             mRdp->palettes[0] = mRdp->palette_staging[0];
             mRdp->palettes[1] = mRdp->palette_staging[1];
-            mRdp->palette_dram_addr[0] = src;
-            mRdp->palette_dram_addr[1] = src + 256;
+            mRdp->palette_dram_addr[0] = address;
+            mRdp->palette_dram_addr[1] = address + 256;
         } else if (paletteByteOffset < 256) {
             // Palettes 0-7 range
             uint32_t copyLen = (paletteByteOffset + byteCount <= 256) ? byteCount : (256 - paletteByteOffset);
             memcpy(mRdp->palette_staging[0] + paletteByteOffset, src, copyLen);
             mRdp->palettes[0] = mRdp->palette_staging[0];
-            mRdp->palette_dram_addr[0] = src;
+            mRdp->palette_dram_addr[0] = address;
         } else {
             // Palettes 8-15 range
             uint32_t offset = paletteByteOffset - 256;
             uint32_t copyLen = (offset + byteCount <= 256) ? byteCount : (256 - offset);
             memcpy(mRdp->palette_staging[1] + offset, src, copyLen);
             mRdp->palettes[1] = mRdp->palette_staging[1];
-            mRdp->palette_dram_addr[1] = src;
+            mRdp->palette_dram_addr[1] = address;
         }
     } else {
         // tmem < 256: non-standard location, fall back to direct pointer
         mRdp->palettes[1] = src;
-        mRdp->palette_dram_addr[1] = src;
+        mRdp->palette_dram_addr[1] = address;
     }
 }
 
@@ -5496,7 +5739,7 @@ bool gfx_modern_handler_custom(F3DGfx** cmd0) {
             sModernUiUpscale = cmd->words.w1 <= UPSCALE_ICON ? (int)cmd->words.w1 : UPSCALE_OFF;
             break;
         case MODERN_LIVING:
-            gfx->mModernLiving = cmd->words.w1 != 0;
+            gfx->mModernLiving = (int)cmd->words.w1;
             break;
         default:
             break;
@@ -6232,7 +6475,7 @@ void Interpreter::ModernWorldBegin(const ModernSceneParams* params) {
         mModernParams.debug[0] = 0.0f; // counting only, no tint
     }
     mModernWorld = true;
-    mModernLiving = false;
+    mModernLiving = 0;
     mModernView.valid = false;
     memset(mModernPrerender, 0, sizeof(mModernPrerender));
     if (mModernGroundDirty) {
@@ -6771,6 +7014,7 @@ void gfx_cc_get_features(uint64_t shader_id0, uint64_t shader_id1, struct CCFeat
     cc_features->opt_grayscale = (shader_id1 & SHADER_OPT(GRAYSCALE)) != 0;
     cc_features->opt_prim_depth = (shader_id1 & SHADER_OPT(PRIM_DEPTH)) != 0;
     cc_features->opt_modern = (shader_id1 & SHADER_OPT_MODERN) != 0;
+    cc_features->opt_character = (shader_id1 & SHADER_OPT_CHARACTER) != 0;
     cc_features->opt_ui_sharp = (shader_id1 & SHADER_OPT_UI_SHARP) != 0;
 
     cc_features->clamp[0][0] = shader_id1 & SHADER_OPT(TEXEL0_CLAMP_S);

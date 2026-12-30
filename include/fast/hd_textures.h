@@ -13,10 +13,12 @@ namespace Fast {
 //
 // File, little endian: "OMHD0001", u32 count, u32 reserved, count entries sorted by hash
 // { u64 hash; u16 srcW, srcH, w, h; u64 offset; u32 bytes; u32 channels }, then one zlib stream per picture
-// (channels 3: RGB, opaque; 4: RGBA).
+// (channels: low byte 3 for RGB, opaque, or 4 for RGBA; second byte what a character's picture is made of, third byte
+// the way its strands run: scripts/hd/hd_materials.py).
 struct HdPicture {
     uint32_t width = 0;
     uint32_t height = 0;
+    uint16_t material = 0; // low byte: skin, cloth, hair...; high byte: direction of the strands
     std::vector<uint8_t> rgba;
 };
 

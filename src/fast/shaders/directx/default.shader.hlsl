@@ -51,6 +51,9 @@ float4 grayscale : GRAYSCALE;
     @{update_floats(3)}
     float4 worldNormal : MODERNNRM;
     @{update_floats(4)}
+    float3 local : MODERNLOC;
+    @{update_floats(3)}
+    float3 lightThere : MODERNLIGHT; // characters: the light the game gave this point, worked out here
 @end
 };
 
@@ -186,6 +189,7 @@ cbuffer ModernCB : register(b3) {
     float4 m_pointColor[8];
     float4 m_pointInfo;    // x count
     float4 m_debug;        // x: tint foliage (QA)
+    float4 m_gameLight[5]; // lights the game shades characters with: ambient; direction, colour of the key and the other
 }
 
 // View of the pass for the vertex shaders (wind sway of leaves)
@@ -224,6 +228,33 @@ float3 ModernNoise(float2 p) {
                    du * (u.yx * cross4 + float2(vb, vc) - va);
     return float3(va + u.x * (vb - va) + u.y * (vc - va) + u.x * u.y * cross4, slope);
 }
+
+@if(o_character)
+// Smooth noise in space, for what is drawn on a body without a picture to follow. The value, about 0 to 1; slope: how it
+// changes along each axis
+float ModernNoise3(float3 p, out float3 slope) {
+    float3 i = floor(p);
+    float3 f = p - i;
+    int3 cell = int3(i);
+    float3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    float3 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    float v[8];
+    [unroll] for (int k = 0; k < 8; k++) {
+        int3 c = cell + int3(k & 1, (k >> 1) & 1, k >> 2);
+        uint h = uint(c.x) * 73856093u ^ uint(c.y) * 19349663u ^ uint(c.z) * 83492791u;
+        h = (h ^ (h >> 15)) * 0x2c1b3c6du;
+        h = (h ^ (h >> 12)) * 0x297a2d39u;
+        h ^= h >> 15;
+        v[k] = (h & 0xFFFFu) / 65535.0;
+    }
+    float4 x = float4(lerp(v[0], v[1], u.x), lerp(v[2], v[3], u.x), lerp(v[4], v[5], u.x), lerp(v[6], v[7], u.x));
+    float2 y = lerp(x.xz, x.yw, u.y);
+    float4 dx = float4(v[1] - v[0], v[3] - v[2], v[5] - v[4], v[7] - v[6]);
+    float2 dxy = lerp(dx.xz, dx.yw, u.y);
+    slope = du * float3(lerp(dxy.x, dxy.y, u.z), lerp(x.y - x.x, x.w - x.z, u.z), y.y - y.x);
+    return lerp(y.x, y.y, u.z);
+}
+@end
 
 Texture2D<float> g_shadowMap : register(t6);
 SamplerComparisonState g_shadowSampler : register(s6);
@@ -334,6 +365,224 @@ float3 ModernWater(float3 base, inout float alpha, float3 P, float3 V) {
     alpha = saturate(alpha + (1.0 - alpha) * saturate(F * 0.8 + 0.15) * smoothstep(0.03, 0.25, alpha));
     return c;
 }
+
+@if(o_character)
+// What the parts of a character are made of (scripts/hd/hd_materials.py)
+static const int kPlain = 0;
+static const int kSkin = 1;
+static const int kCloth = 2;
+static const int kHair = 3;
+static const int kLeather = 4;
+static const int kMetal = 5;
+static const int kHide = 6;
+static const int kFace = 7;
+static const int kGem = 8;
+static const int kUnknown = 15; // no picture: by the colour
+
+// Light mirrored by a surface: roughness 0.05 (polished) to 1
+float ModernGloss(float3 N, float3 V, float3 L, float roughness, float f0) {
+    float3 H = normalize(L + V);
+    float nl = saturate(dot(N, L)), nv = saturate(abs(dot(N, V))) + 0.05, nh = saturate(dot(N, H));
+    float a = roughness * roughness;
+    float d = nh * nh * (a * a - 1.0) + 1.0;
+    float k = a * 0.5;
+    float g = 1.0 / ((nl * (1.0 - k) + k) * (nv * (1.0 - k) + k));
+    float f = f0 + (1.0 - f0) * pow(1.0 - saturate(dot(H, V)), 5.0);
+    return min(a * a / (3.1416 * d * d) * g * f * 0.25 * nl, 6.0);
+}
+
+// Characters. base: their colour with the light the game gave their points; the same light is taken away here and given
+// again point by point, the way skin, cloth, hair, leather or metal take it.
+// local: position on the part of the body, in units of the world (Link is about 60 tall); Tuv: way of the strands of the
+// hair on the surface; strand: position across and along them, in
+// texels of the picture; strandPixel: texels covered by a pixel.
+float3 ModernCharacter(float3 base, float3 lightThere, float3 P, float3 dPx, float3 dPy, float3 local,
+                       float3 N0, float3 V, int made, bool painted, float3 strandT, float2 strand, float strandPixel) {
+    float3 dLx = ddx(local), dLy = ddy(local);
+    float pixel = max(length(dLx), length(dLy)); // units covered by a pixel
+    float3 N = N0;
+    float3 L = m_sunDir.xyz;
+
+    lightThere = clamp(lightThere, 0.12, 1.0);
+    float3 own = base / lightThere;
+
+    // Skin by its colour, whatever the light: from pink to brown, not saturated
+    float most = max(own.r, max(own.g, own.b));
+    float green = own.g / max(own.r, 0.02), blue = own.b / max(own.r, 0.02);
+    float warm = smoothstep(0.28, 0.42, blue) * smoothstep(0.98, 0.84, blue) * smoothstep(1.14, 1.06, green) *
+                 smoothstep(0.55, 0.7, green) * smoothstep(-0.02, 0.06, green - blue);
+    if (made == kUnknown) {
+        made = warm * smoothstep(0.35, 0.5, most) > 0.5 ? kSkin : painted ? kHide : kCloth;
+    }
+    float eyes = made == kFace ? saturate((blue - 0.86) * 12.0) : 0.0;
+    bool skin = made == kSkin || made == kFace;
+    // The faces of the game are lemon yellow: pale skin has less green in it
+    if (skin || made == kHair) {
+        float yellow = smoothstep(0.78, 0.9, green) * smoothstep(1.2, 1.08, green) * smoothstep(0.98, 0.84, blue);
+        float pale = lerp(yellow, warm * smoothstep(0.78, 0.9, green), skin ? smoothstep(0.1, 0.3, blue) : 0.0);
+        pale *= 1.0 - eyes;
+        own.g = lerp(own.g, own.r * 0.8, pale * 0.7);
+        own.b = lerp(own.b, max(own.b, own.r * (skin ? 0.64 : 0.36)), pale * 0.55);
+        if (skin) {
+            // and none is the yellow of mustard
+            own.b = lerp(own.b, max(own.b, own.r * 0.54), 0.8 * smoothstep(0.52, 0.66, green) * (1.0 - eyes));
+        }
+    }
+    // No dye and no hair is as vivid as the colours of the game: at the limit there is no room left for the relief
+    if (made == kCloth || made == kHair) {
+        float vivid = smoothstep(0.45, 0.95, 1.0 - min(own.r, min(own.g, own.b)) / max(most, 0.02));
+        float grey = dot(own, float3(0.299, 0.587, 0.114));
+        own = lerp(own, grey.xxx, vivid * (made == kHair ? 0.24 : 0.18));
+        own *= 1.0 - 0.22 * vivid * smoothstep(0.5, 1.0, most);
+    }
+
+    // Detail on the body: a large and a fine noise, of the size that suits what it is made of
+    bool polished = made == kMetal || made == kGem;
+    // Frequency of the two; how much they bend the surface; how much they change its colour
+    float2 size = float2(0.5, 1.9), bend = float2(0.0, 0.0), stain = float2(0.0, 0.0);
+    float roughness = 0.6, f0 = 0.04;
+    if (skin) {
+        size = float2(0.7, 6.0);
+        bend = float2(0.01, 0.07) * (1.0 - eyes);
+        stain = float2(0.04, 0.07) * (1.0 - eyes);
+        roughness = lerp(0.52, 0.14, eyes);
+    } else if (made == kCloth) {
+        size = float2(0.2, 0.75);
+        bend = float2(0.3, 0.16);
+        stain = float2(0.16, 0.2);
+        roughness = 0.85;
+    } else if (made == kLeather) {
+        size = float2(0.45, 2.6);
+        bend = float2(0.12, 0.2);
+        stain = float2(0.24, 0.25);
+        roughness = 0.5;
+        f0 = 0.05;
+    } else if (polished) {
+        size = float2(0.7, 4.0);
+        bend = float2(0.05, 0.0);
+        stain = float2(0.14, 0.12);
+        roughness = made == kGem ? 0.12 : 0.35;
+        f0 = made == kGem ? 0.12 : 0.5;
+    } else if (made == kHide) {
+        bend = float2(0.16, 0.24);
+        stain = float2(0.2, 0.24);
+        roughness = 0.55;
+    }
+    float3 s1, s2;
+    float n1 = ModernNoise3(local * size.x, s1);
+    float n2 = ModernNoise3(local * size.y + 7.0, s2);
+    float fine = saturate(1.6 - pixel * size.y * 2.4); // too small for the pixels: gone, not a flicker
+    float3 slope = s1 * bend.x + s2 * (bend.y * fine);
+    float tone = 1.0 + (n1 - 0.5) * stain.x + (n2 - 0.5) * stain.y * fine;
+    float cavity = 1.0;
+    if (skin) {
+        own *= lerp(float3(1.0, 1.0, 1.0), lerp(float3(1.01, 0.975, 0.965), float3(0.995, 1.01, 1.01), n1), 1.0 - eyes);
+    } else if (made == kCloth) {
+        // Creases, and the threads: over and under each other on the side the surface is seen from
+        cavity = 1.0 - 0.22 * smoothstep(0.62, 0.2, n1);
+        const float kThreads = 9.0; // a unit
+        float weave = saturate(1.5 - pixel * kThreads * 3.0);
+        float3 w = abs(normalize(cross(dLx, dLy) + 1e-9));
+        w *= w * w;
+        w *= w;
+        w /= w.x + w.y + w.z;
+        float3 sn, cs;
+        sincos(local * (kThreads * 6.2832), sn, cs);
+        float h = w.x * sn.y * sn.z + w.y * sn.x * sn.z + w.z * sn.x * sn.y;
+        slope += weave * 0.2 * float3(w.y * cs.x * sn.z + w.z * cs.x * sn.y, w.x * cs.y * sn.z + w.z * sn.x * cs.y,
+                                      w.x * sn.y * cs.z + w.y * sn.x * cs.z);
+        tone += h * 0.06 * weave;
+    } else if (made == kHair) {
+        float3 a = ModernNoise(float2(strand.x * 1.3, strand.y * 0.09)) * saturate(1.6 - strandPixel * 1.3 * 2.6);
+        float3 b = ModernNoise(float2(strand.x * 3.7 + 9.0, strand.y * 0.13)) * saturate(1.6 - strandPixel * 3.7 * 2.6);
+        N = normalize(N + normalize(cross(N, strandT)) * (a.y * 0.22 + b.y * 0.2));
+        tone = 1.0 + a.x * 0.36 + b.x * 0.32;
+        n1 = a.x + b.x;
+    }
+    // The slopes are given along the axes of the part of the body: seen through the pixels they turn with it
+    float3 r1 = cross(dPy, N), r2 = cross(N, dPx);
+    float det = dot(dPx, r1);
+    float3 tilt = (dot(slope, dLx) * r1 + dot(slope, dLy) * r2) * (sign(det) / max(abs(det), 1e-8));
+    tilt /= sqrt(1.0 + dot(tilt, tilt) * 1.5);
+    N = normalize(N - tilt * saturate(m_lighting.y));
+    own = saturate(own * tone);
+
+    float nv = saturate(dot(N, V));
+    float edge = pow(1.0 - nv, 4.0);
+    // The same distance from the body for faces that meet, or the shadow of the hair draws the triangles of the cheeks
+    float shadow = lerp(1.0, ModernShadow(P + L * 3.0 + N0 * 1.2, N0, 1.0), m_sunColor.a);
+    float3 sun = m_sunColor.rgb;
+    float3 sky = lerp(m_groundColor.rgb * 0.9, m_skyColor.rgb, saturate(N.y * 0.5 + 0.5)) * cavity;
+    float nl = dot(N, L);
+    float nl0 = dot(N0, L);
+    float other = saturate(dot(N, m_gameLight[3].xyz));
+
+    float3 diffuse;
+    float3 shine = sun * (shadow * ModernGloss(N, V, L, roughness, f0));
+    if (skin) {
+        // Light goes in and comes out a little further, red the furthest: the edge of the shadow is soft and warm
+        // (not in the people of the water: theirs is not red inside)
+        float red = saturate((0.95 - blue) * 6.0);
+        float3 spread = lerp(float3(0.2, 0.24, 0.27), float3(0.34, 0.22, 0.17), red) * (1.0 - eyes);
+        float3 soft = saturate((lerp(nl, nl0, float3(0.6, 0.3, 0.15)) + spread) / (1.0 + spread));
+        diffuse = sun * soft * pow(max(shadow, 0.001), lerp(float3(1.0, 1.0, 1.0), float3(0.82, 1.0, 1.05), red));
+        shine = shine * lerp(0.6, 1.4, eyes) + sky * edge * 0.14;
+        // A light in the eyes also where the sun does not reach
+        float3 window = normalize(V + float3(0.0, 0.55, 0.0) + 0.35 * normalize(cross(float3(0.0, 1.0, 0.0), V) + 1e-5));
+        shine += eyes * (sky + sun * 0.4) * pow(saturate(dot(N0, window)), 350.0) * 0.7;
+    } else if (made == kHair) {
+        diffuse = sun * saturate((nl + 0.25) / 1.25) * shadow;
+        float3 H = normalize(L + V);
+        float3 up = normalize(V + float3(0.0, 1.2, 0.0));
+        float3 t1 = normalize(strandT + N * (0.12 + n1 * 0.25)), t2 = normalize(strandT - N * (0.1 - n1 * 0.25));
+        float th1 = dot(t1, H), th2 = dot(t2, H), th3 = dot(t1, up);
+        float facing = saturate(nl0 * 2.0 + 0.4);
+        shine = sun * shadow * facing * (pow(saturate(1.0 - th1 * th1), 60.0) * 0.16 +
+                                         pow(saturate(1.0 - th2 * th2), 14.0) * 0.4 * own);
+        shine += sky * pow(saturate(1.0 - th3 * th3), 24.0) * 0.3 * (own + 0.08);
+        shine *= saturate(0.75 + n1);
+    } else if (polished) {
+        diffuse = sun * saturate(nl) * shadow;
+        float3 R = reflect(-V, N);
+        float3 around = lerp(m_groundColor.rgb * 0.5, m_skyColor.rgb * 1.5, smoothstep(-0.25, 0.45, R.y));
+        around += sun * 0.35 * smoothstep(0.2, 0.9, dot(R, L)) * shadow;
+        float3 tint = made == kGem ? float3(1.0, 1.0, 1.0) : own * 1.25 + 0.06;
+        shine = tint * (around * (made == kGem ? 0.12 + edge : 0.5) + shine);
+        diffuse *= made == kGem ? 1.0 : 0.6;
+        sky *= made == kGem ? 1.0 : 0.62;
+    } else {
+        float wrap = made == kCloth ? 0.3 : 0.12; // threads stand up from the cloth and catch the light past its edge
+        diffuse = sun * saturate((nl + wrap) / (1.0 + wrap)) * shadow;
+        if (made == kCloth) {
+            // The down of the cloth catches the light around the shape
+            shine += (sky * 0.9 + sun * shadow * saturate(nl * 0.5 + 0.5) * 0.5) * pow(1.0 - nv, 2.5) * 0.3 * (own + 0.05);
+        } else {
+            shine += sky * edge * 0.2;
+        }
+    }
+    if (skin) {
+        sky *= blue > 0.95 ? float3(1.0, 1.0, 1.0) : float3(1.07, 0.98, 0.93); // some of the light in the shade has been through the skin
+    }
+    float3 lightNow = sky + diffuse * 1.12 + m_gameLight[4].rgb * other * cavity;
+    // As bright on the whole as the game wants its characters
+    float3 ratio = clamp(lightNow / lightThere, 0.3, 1.7);
+    if (skin) {
+        // The cheeks and the chest light what looks down (chin, tip of the nose): never a black hole in a face
+        ratio = max(ratio, lerp(0.45, 0.95, saturate(-N0.y * 1.6 + 0.1)));
+    }
+    float luma = dot(own, float3(0.299, 0.587, 0.114));
+    ratio = min(ratio, 1.0 + 0.6 * saturate((0.92 - luma) * 1.6));
+    float3 c = own * lightThere * lerp(float3(1.0, 1.0, 1.0), ratio, m_lighting.x) + shine;
+    if (m_debug.x > 7.5) {
+        // QA: what every part is made of
+        const float3 kinds[9] = { float3(0.5, 0.5, 0.5), float3(1.0, 0.6, 0.4), float3(0.2, 0.4, 1.0), float3(1.0, 0.9, 0.0),
+                                  float3(0.5, 0.25, 0.0), float3(0.0, 1.0, 1.0), float3(0.0, 0.7, 0.0), float3(1.0, 0.2, 0.7),
+                                  float3(1.0, 1.0, 1.0) };
+        c = kinds[min(made, 8)] * (0.4 + 0.6 * nv) * (painted && frac(local.y * 0.25) < 0.5 ? 0.5 : 1.0);
+    }
+    return c < 0.8 ? c : 0.8 + 0.2 * (1.0 - exp(-(c - 0.8) * 5.0));
+}
+@end
 
 // base: the original colour (texture, vertex colour and combiner). Unlit (pre-lit) geometry gains sun, sky and
 // shadows relative to an average lighting; lit geometry (characters) already has the game's vertex lighting, so
@@ -458,6 +707,7 @@ PSInput VSMain(
 @if(o_modern)
     , float3 worldPos : MODERNPOS
     , float4 worldNormal : MODERNNRM
+    , float3 local : MODERNLOC
 @end
 ) {
     PSInput result;
@@ -496,7 +746,15 @@ PSInput VSMain(
     @if(o_modern)
         result.worldPos = worldPos - m_eye.xyz;
         result.worldNormal = worldNormal;
-        float material = worldNormal.w > 15.5 ? worldNormal.w - 16.0 : worldNormal.w;
+        result.local = local;
+        // Worked out at the corners of the triangles, as the game does, to be taken away exactly between them too
+        result.lightThere = min(m_gameLight[0].rgb + m_gameLight[2].rgb * saturate(dot(worldNormal.xyz, m_gameLight[1].xyz)) +
+                                    m_gameLight[4].rgb * saturate(dot(worldNormal.xyz, m_gameLight[3].xyz)), 1.0);
+        if (worldNormal.w > 16383.0) {
+            // Painted: no light in the colour, which is that of a body seen in the middle of its light
+            result.lightThere = min(m_gameLight[0].rgb + m_gameLight[2].rgb * 0.5 + m_gameLight[4].rgb * 0.25, 1.0);
+        }
+        float material = worldNormal.w > 15.5 ? 0.0 : worldNormal.w;
         if (material > 0.5 && material < 1.5 && mv_wind.y > 0.0) {
             // Leaves sway in the wind: the position is recomputed with the pass's view. Not what is only probably
             // leaves: fences and ladders have holes too
@@ -668,10 +926,15 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
         mFaceN = mFaceLen > 1e-10 ? mFaceN / mFaceLen : mV;
         mFaceN = dot(mFaceN, mV) < 0.0 ? -mFaceN : mFaceN;
         float mVnLen = length(input.worldNormal.xyz);
-        bool mLit = mVnLen > 0.5;
         // Characters and objects keep the game's own shading; scenery (lit or pre-lit) gets the full treatment
-        bool mActor = input.worldNormal.w > 15.5;
-        float mMaterial = mActor ? input.worldNormal.w - 16.0 : input.worldNormal.w;
+        int mCode = int(input.worldNormal.w + 0.5);
+        bool mActor = (mCode & 16) != 0;
+        bool mCharacter = (mCode & 32) != 0;
+        bool mLit = mVnLen > (mCharacter ? 0.001 : 0.5); // between opposite normals of a body there is still a body
+        float mMaterial = float(mCode & 15);
+        float3 mStrandT = float3(0.0, 1.0, 0.0);
+        float2 mStrand = float2(0.0, 0.0);
+        float mStrandPixel = 0.0;
         float3 mNv = mLit ? input.worldNormal.xyz / mVnLen : mFaceN;
         // Some models have normals turned inside out (the stone blocks of the drawbridge) and some are seen from both
         // sides: the side is the one of the face, not of the view, or it would change in the middle of a surface.
@@ -715,14 +978,48 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
             // each turned against the rows of the texture and faded out before it gets finer than ~2.5 pixels
             float mMag = saturate((1.0 / mTexelsPerPixel - 2.0) / 5.0);
             float mRough = saturate((abs(mHr - mHl) + abs(mHu - mHdn)) * 5.0 / mStep);
-            // (little of it where the picture has its own fine detail)
-            float mDetailAmount = mActor ? 0.0 : mMag * (0.45 + 0.55 * mRough) * (mHd > 4.5 ? 0.3 : 1.0);
+            float mDetailAmount = mActor ? 0.0 : mMag * (0.45 + 0.55 * mRough);
             float2 mQ = mUv * mTs;
-            float3 mBand = saturate(1.0 - (float3(3.0, 7.3, 15.1) * mTexelsPerPixel - 0.15) / 0.25);
+            float mGrainPixel = mTexelsPerPixel;
+            float3 mGrainParts = float3(0.55, 0.3, 0.15);
+            float mPatches = 0.0; // how much the large grain decides where the fine one shows
+            @if(o_character)
+            if (mCharacter) {
+                // The way the strands of the hair run in the picture, and so on the surface
+                float mAngle = float((mCode >> 10) & 15) * (3.1415927 / 16.0);
+                float2 mWay = float2(cos(mAngle), sin(mAngle));
+                float2 mQx = ddx(mQ), mQy = ddy(mQ);
+                float mQdet = mQx.x * mQy.y - mQx.y * mQy.x;
+                float3 mPu = mDpdx * mQy.y - mDpdy * mQx.y, mPv = mDpdy * mQx.x - mDpdx * mQy.x;
+                float3 mAlong = (mPu * mWay.x + mPv * mWay.y) * (mQdet < 0.0 ? -1.0 : 1.0);
+                mAlong -= mNv * dot(mAlong, mNv);
+                float mAlongLen = length(mAlong);
+                mStrandT = mAlongLen > 1e-12 ? mAlong / mAlongLen : cross(mNv, float3(1.0, 0.0, 0.0));
+                mStrand = float2(dot(mQ, float2(-mWay.y, mWay.x)), dot(mQ, mWay));
+                mStrandPixel = mTexelsPerPixel;
+            }
+            @end
+            if (mHd > 4.5 && !mActor) {
+                // Walls and grounds with a picture stretched over them: redrawn, it has its own detail, up to the point
+                // where its texels are larger than the pixels. From there on the grain takes over, in the measures of
+                // the world and not of the picture, or it would be drawn out like it
+                float mClose = smoothstep(0.9, 0.35, mTexelsPerPixel * mHd);
+                float3 mFacing = abs(mFaceN);
+                mQ = (mFacing.y > max(mFacing.x, mFacing.z) ? mP.xz : mFacing.x > mFacing.z ? mP.zy : mP.xy) * 0.1;
+                mGrainPixel = max(length(mDpdx), length(mDpdy)) * 0.1;
+                mDetailAmount = mMag * lerp(0.3 * (0.45 + 0.55 * mRough), 1.3, mClose);
+                mGrainParts = lerp(mGrainParts, float3(0.24, 0.46, 0.42), mClose);
+                mPatches = mClose;
+            }
+            float3 mBand = saturate(1.0 - (float3(3.0, 7.3, 15.1) * mGrainPixel - 0.15) / 0.25);
             float3 mG1 = ModernNoise(float2(0.8 * mQ.x - 0.6 * mQ.y, 0.6 * mQ.x + 0.8 * mQ.y) * 3.0) * mBand.x;
             float3 mG2 = ModernNoise(float2(0.28 * mQ.x - 0.96 * mQ.y, 0.96 * mQ.x + 0.28 * mQ.y) * 7.3) * mBand.y;
             float3 mG3 = ModernNoise(float2(-0.6 * mQ.x - 0.8 * mQ.y, 0.8 * mQ.x - 0.6 * mQ.y) * 15.1) * mBand.z;
-            mDetailShade = 1.0 + (mG1.x * 0.55 + mG2.x * 0.3 + mG3.x * 0.15) * 0.3 * mDetailAmount;
+            float mPatch = lerp(1.0, saturate(0.6 + mG1.x * 1.6), mPatches);
+            mG2 *= mPatch;
+            mG3 *= mPatch;
+            mG1.yz *= 1.0 - 0.65 * mPatches;
+            mDetailShade = 1.0 + dot(float3(mG1.x, mG2.x, mG3.x), mGrainParts) * 0.3 * mDetailAmount;
             mDebugDetail = float3(mMag, mRough, mDetailAmount);
             float2 mGrain = float2(0.8 * mG1.y + 0.6 * mG1.z, -0.6 * mG1.y + 0.8 * mG1.z) * 0.5 +
                             float2(0.28 * mG2.y + 0.96 * mG2.z, -0.96 * mG2.y + 0.28 * mG2.z) * 0.35 +
@@ -758,10 +1055,15 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
         float mThin = (mFlow > 0.5 || mFoliage > 0.5 && !mMaybeLeaves) ? 1.0 : 0.0;
         mN = normalize(lerp(mN, normalize(mN + float3(0.0, 0.8, 0.0)), mFoliage * 0.5));
         float mBaseLuma = dot(texel.rgb, float3(0.299, 0.587, 0.114));
-        if (!mOwnLight) {
-            texel.rgb = ModernLight(texel.rgb * mDetailShade, mP, mN, mNv, mFaceN, mV, mLit, mActor, mFoliage, mThin,
-                                    mFlow);
-        }
+        @if(o_character)
+            texel.rgb = ModernCharacter(texel.rgb, input.lightThere, mP, mDpdx, mDpdy, input.local, mNv, mV,
+                                        (mCode >> 6) & 15, (mCode & 16384) != 0, mStrandT, mStrand, mStrandPixel);
+        @else
+            if (!mOwnLight) {
+                texel.rgb = ModernLight(texel.rgb * mDetailShade, mP, mN, mNv, mFaceN, mV, mLit, mActor, mFoliage, mThin,
+                                        mFlow);
+            }
+        @end
         if (m_debug.x > 5.5 && m_debug.x < 6.5) {
             // QA: everything drawn through the modern path, magenta for characters and objects, green for scenery
             texel.rgb = mActor ? float3(1.0, 0.0, 1.0) : float3(0.0, 1.0, 0.2);
@@ -777,7 +1079,7 @@ PSOutput PSMain(PSInput input, float4 screenSpace : SV_Position) {
                         : mMaybeLeaves ? float3(0.1, 0.9, 1.0)
                         : texel.rgb;
         }
-        @if(o_alpha && !o_texture_edge)
+        @if(o_alpha && !o_texture_edge && !o_character)
             // Dark decals on the water (round shadows) are not water
             if (mBaseLuma > 0.02 && ModernWaterMask(mP, mFaceN) > 0.5) {
                 float mAlpha = texel.a;
