@@ -1,8 +1,29 @@
-# Stato attuale — aggiornato 2026-12-28 (sessione 12)
+# Stato attuale — aggiornato 2026-12-30 (sessione 13)
 
 Sintesi: Fase 1 (M0–M2) completata nella sessione 2. Fase 2 ("sembra un gioco nuovo", docs/VISION.md,
 docs/ROADMAP.md): nella sessione 4 sono completate e verificate in gioco la pausa moderna (tutte le
 pagine), dialoghi, nomi dei luoghi, game over ed effetti visivi.
+
+## Sessione 13 — pareti, terreni e rocce (2026-12-30)
+Richiesta: ridisegnare a una risoluzione più alta le superfici rimaste sfocate, a partire dalla Foresta Kokiri. Prove in
+`runtime/_qa/play-dp*` con copie della configurazione reale; salvataggi veri mai toccati.
+
+| Verifica | Esito |
+| --- | --- |
+| Misura di tutti i luoghi: 515 immagini diverse coprono grandi superfici con pochi punti; 366 portate a 8x, 149 a 16x (al massimo 2048 di lato) | PASS |
+| `scripts/build-hd.ps1`: pacchetto di 6583 immagini, 576 MB (prima 388); rilanciato, non ridisegna nulla | PASS |
+| Confronto automatico con gli originali: scarto medio del colore 5,8 su 255 (a 4x era 4,7), luminosità media invariata, nessuna giuntura nuova evidente | PASS |
+| Stessa inquadratura prima e dopo: Kokiri (muretti), Kakariko, Valle Gerudo, Monte Morte, deserto, Lago Hylia, cimitero | PASS |
+| Giro con la versione finale: 26 luoghi, bambino e adulto, templi compresi | PASS, nessun crash né errore nei log; guardati in fogli ridotti |
+| Fotogrammi al secondo a 2560x1440, profilo Massimo, letture alternate con il pacchetto di prima | uguali: 113 e 113 Hyrule Field; 91 e 91 Foresta Kokiri; 158 e 155 Mercato |
+| Lettura delle immagini entrando in un luogo | da 25-40 a 80-140 ms, una volta sola |
+| Avvio con "HD Pictures" spento: immagini originali | PASS |
+| Shader (28) e build Release | PASS |
+| Oggetti grandi (massi, porte), boss, 4K, build Debug | NOT RUN |
+
+Entrando a Kokiri la prima lettura dei fotogrammi è a volte bassa (14-50) con entrambi i pacchetti: è l'arrivo nel luogo,
+non le immagini nuove. Fotogrammi, confronto prima e dopo e avvio con le immagini spente sono stati provati con le versioni
+precedenti del dettaglio fine (stesse dimensioni, grana appena diversa); giro, colori e giunture con quella finale.
 
 ## Sessione 12 — il gioco del Nintendo 64, ridisegnato (2026-12-28)
 Richiesta: menu e interazione come nel N64; rifare solo la grafica a pixel, nello stile di Zelda 64, compresi personaggi,

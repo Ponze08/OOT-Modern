@@ -16,8 +16,9 @@ untouched. No ROM or game asset is included: you need your own copy of the game.
 - **Mondo**: erba che si muove e si piega al passaggio di Link, cielo con nuvole e tramonti, acqua con onde e riflessi,
   foglie mosse dal vento.
 - **Immagini ridisegnate**: lettere, icone, menu, personaggi, luoghi e stanze dipinte sono ridisegnati a una
-  risoluzione quattro volte più alta, nello stesso stile, partendo dalle immagini della tua copia del gioco. Il lavoro si
-  fa sul tuo computer con `scripts/build-hd.ps1`.
+  risoluzione quattro volte più alta, nello stesso stile, partendo dalle immagini della tua copia del gioco. Pareti,
+  terreni e rocce che coprono grandi superfici arrivano a 8 e 16 volte, con dettagli fini di terra, pietra e legno. Il
+  lavoro si fa sul tuo computer con `scripts/build-hd.ps1`.
 - **Personaggi arrotondati**: i modelli sono quelli originali, con i contorni curvi al posto degli spigoli.
 - **Filmati**: profondità di campo con messa a fuoco automatica.
 - **Interfaccia**: quella del Nintendo 64, senza i pixel. Da Impostazioni → OOT Modern se ne può scegliere un'altra,
@@ -53,7 +54,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-hd.ps1 -Down
 ```
 
 `-Download` scarica le due reti che disegnano (23 MB, da [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)) e ne
-controlla l'impronta. Il risultato, `runtime/oot-modern-hd.bin` (circa 390 MB), nasce dalle immagini del gioco: resta sul tuo computer
+controlla l'impronta. Il risultato, `runtime/oot-modern-hd.bin` (circa 580 MB), nasce dalle immagini del gioco: resta sul tuo computer
 e non va condiviso. Senza quel file il gioco funziona lo stesso, con le immagini originali.
 
 ## Come è organizzato

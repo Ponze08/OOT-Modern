@@ -9,7 +9,8 @@ player sees (letters, icons, menus, characters, places, cutscenes) should look l
 original. World, story, physics, dungeon logic, challenge and saves do not change.
 
 How the existing engine (Ship of Harkinian / libultraship) gets there:
-- **redrawn pictures**: every picture of the player's own copy of the game is redrawn at four times its size on the
+- **redrawn pictures**: every picture of the player's own copy of the game is redrawn at four times its size (the
+  most stretched walls and grounds at 8 and 16) on the
   player's computer (`scripts/build-hd.ps1`) and recognised in game by its content, so palettes, menus and the pictures
   the game changes while it runs all work. The file stays on that computer: it is never published;
 - **modern rendering** of the same world: light, shadows, sky, water, grass, foliage, depth of field;

@@ -178,7 +178,7 @@ def cmd_start(name, args):
         if (not os.path.exists(dst) or os.path.getsize(dst) != os.path.getsize(src)
                 or os.path.getmtime(dst) < os.path.getmtime(src)):
             shutil.copy2(src, dst)
-    hd = os.path.join(ROOT, "runtime", "oot-modern-hd.bin")
+    hd = os.environ.get("QA_HD") or os.path.join(ROOT, "runtime", "oot-modern-hd.bin")  # to compare two of them
     link = os.path.join(data, "oot-modern-hd.bin")
     if os.path.exists(link) and not (os.path.exists(hd) and os.path.samefile(hd, link)):
         os.remove(link)

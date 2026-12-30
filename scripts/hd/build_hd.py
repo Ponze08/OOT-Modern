@@ -36,10 +36,12 @@ def start_worker():
 
 def work(task):
     import numpy as np
-    hashes, pictures, wrap, kind = task
+    hashes, pictures, wrap, kind, scale, surface = task
     done = []
     for h, rgba in zip(hashes, pictures):
         big = redraw(rgba[None], wrap, kind)[0]
+        if scale > 4:
+            big = redraw.again(big, wrap, scale, surface, h)
         channels = 3 if big[..., 3].min() == 255 else 4
         packed = zlib.compress(np.ascontiguousarray(big[..., :channels]).tobytes(), 6)
         done.append((h, rgba.shape[1], rgba.shape[0], big.shape[1], big.shape[0], channels, packed))
@@ -88,8 +90,10 @@ def main():
     options = parser.parse_args()
     os.makedirs(os.path.dirname(os.path.abspath(options.out)), exist_ok=True)
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
+    import numpy as np
     import hd_assets
     import hd_redraw
+    recipe_now = hd_redraw.RECIPE | hd_redraw.DEEP_RECIPE << 8
 
     start = time.time()
     entries = {}
@@ -98,37 +102,50 @@ def main():
             found, recipe = read_pack(path)
         except (OSError, struct.error):
             continue
-        if recipe == hd_redraw.RECIPE and all(len(r[6]) for r in found.values()):
-            entries.update(found)
+        if recipe & 255 == hd_redraw.RECIPE and all(len(r[6]) for r in found.values()):
+            deep = recipe >> 8 == hd_redraw.DEEP_RECIPE
+            entries.update((h, r) for h, r in found.items() if deep or r[3] <= r[1] * hd_redraw.SCALE)
     again = set(open(options.again, encoding="utf-8").read().split()) if options.again else ()
     pictures = []
+    density = {}
     if os.path.exists(ARCHIVE):
         # Of the Japanese letters only the Latin ones and hiragana: title, timer and name entry of every version
         skip = lambda n: "/kanji/" in n and "gMsgKanji82" not in n or options.only not in n
-        pictures += hd_assets.Archive(ARCHIVE).pictures(skip)
+        archive = hd_assets.Archive(ARCHIVE)
+        pictures += archive.pictures(skip)
+        density = archive.density()
     for path in options.collected:
         pictures += [p for p in hd_assets.collected(path) if options.only in p.name]
+    care = {name: surface for surface, name in map(str.split, hd_assets.lines_of("surfaces.txt"))}
+    care = {p.hash: care[p.name] for p in pictures if p.name in care}
+    wanted = {}  # the same picture may be in several places
+    for p in pictures:
+        plain = int(np.ptp(p.rgba, (0, 1)).max()) < 8
+        scale = 4 if plain else hd_redraw.times(density.get(p.name, 1.0), p.rgba.shape[0] * p.rgba.shape[1])
+        wanted[p.hash] = max(wanted.get(p.hash, 4), scale)
     groups = collections.defaultdict(list)
     seen = set()
     for p in pictures:
-        if p.hash in seen or (p.hash in entries and not options.all and p.name not in again):
+        there = p.hash in entries and entries[p.hash][3] >= entries[p.hash][1] * wanted[p.hash]
+        if p.hash in seen or (there and not options.all and p.name not in again):
             continue
         seen.add(p.hash)
-        groups[(p.wrap or hd_redraw.guess_wrap(p.rgba), hd_redraw.classify(p.name))].append(p)
+        groups[(p.wrap or hd_redraw.guess_wrap(p.rgba), hd_redraw.classify(p.name), wanted[p.hash],
+                care.get(p.hash, ""))].append(p)
     tasks = []
-    for (wrap, kind), found in groups.items():
+    for (wrap, kind, scale, surface), found in groups.items():
         found.sort(key=lambda p: -p.rgba.size)
         batch, size = [], 0
         for p in found:
             batch.append(p)
-            size += p.rgba.size // 4 + 1500
+            size += (p.rgba.size // 4 + 1500) * (16 if scale > 4 else 1)
             if size > 60000:
-                tasks.append((size, batch, wrap, kind))
+                tasks.append((size, batch, wrap, kind, scale, surface))
                 batch, size = [], 0
         if batch:
-            tasks.append((size, batch, wrap, kind))
+            tasks.append((size, batch, wrap, kind, scale, surface))
     tasks.sort(key=lambda t: -t[0])
-    tasks = [([p.hash for p in b], [p.rgba for p in b], w, k) for _, b, w, k in tasks]
+    tasks = [([p.hash for p in t[1]], [p.rgba for p in t[1]], *t[2:]) for t in tasks]
     print(f"{len(seen)} pictures to draw, {len(entries)} already there", flush=True)
     if tasks:
         context = multiprocessing.get_context("spawn")
@@ -146,9 +163,9 @@ def main():
                 if number % 40 == 0 or number == len(tasks):
                     print(f"{done}/{len(seen)} in {time.time() - start:.0f} s", flush=True)
                 if time.time() - saved > SAVE_EVERY:
-                    write_pack(options.out, entries, hd_redraw.RECIPE)
+                    write_pack(options.out, entries, recipe_now)
                     saved = time.time()
-    if not write_pack(options.out, entries, hd_redraw.RECIPE):
+    if not write_pack(options.out, entries, recipe_now):
         sys.exit(f"{options.out} is in use: close the game and run this again (nothing is drawn twice).")
     print(f"{len(entries)} pictures, {sum(len(r[6]) for r in entries.values()) / 1e6:.0f} MB: {options.out}")
 

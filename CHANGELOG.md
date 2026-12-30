@@ -1,5 +1,18 @@
 # Changelog
 
+## Sessione 13 — 2026-12-30 (pareti, terreni e rocce)
+Richiesta: ridisegnare a una risoluzione più alta le superfici rimaste sfocate, a partire dalla Foresta Kokiri.
+
+- **Le superfici più stirate di tutti i luoghi sono ridisegnate a 8 e 16 volte** (515 immagini): muretti, pareti di roccia,
+  sentieri, sabbia, cortecce, assi. Prima un punto del disegno originale poteva coprire mezzo Link. Colori e disegno
+  restano quelli originali; il dettaglio fine (terra, pietra, venature) è nuovo.
+- Quali immagini e quanto ingrandirle lo decide una misura fatta sui luoghi del gioco. Acqua, ghiaccio, cieli, vetrate e
+  simboli restano puliti (`scripts/hd/surfaces.txt`).
+- La grana artificiale che copriva le superfici sgranate è quasi tolta dove ora c'è dettaglio vero; il rilievo segue i
+  punti nuovi, più fini.
+- `scripts/build-hd.ps1` ridisegna solo queste immagini se le altre ci sono già.
+- Strumenti di prova: variabile `QA_HD` per confrontare due pacchetti di immagini nella stessa inquadratura.
+
 ## Sessione 12 — 2026-12-28 (il gioco del Nintendo 64, ridisegnato)
 Richiesta: menu e interazione com'erano nel N64; rifare tutta la grafica a pixel nello stile di Zelda 64.
 

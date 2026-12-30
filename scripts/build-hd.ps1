@@ -1,6 +1,7 @@
-# Redraws the pictures of the game (interface, letters, characters, places) at four times their size, on this computer
-# and from this computer's own copy of the game. The result, runtime/oot-modern-hd.bin, is read by the game at start and
-# must not be shared: it comes from the pictures of the game.
+# Redraws the pictures of the game (interface, letters, characters, places) at four times their size, the walls and
+# grounds that cover large surfaces at 8 or 16 times, on this computer and from this computer's own copy of the game.
+# The result, runtime/oot-modern-hd.bin, is read by the game at start and must not be shared: it comes from the pictures
+# of the game.
 #
 #   scripts/build-hd.ps1 -Download     the first time: also fetches the two drawing networks (about 23 MB)
 #   scripts/build-hd.ps1               later: draws only what is missing

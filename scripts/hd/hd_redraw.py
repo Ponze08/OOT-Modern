@@ -3,12 +3,17 @@
 Colour and transparency are redrawn apart: transparent texels first take the colour of what is next to them, so no dark
 or bright rim appears around cut-out art. The result is then corrected so that, reduced to the original size, it has
 the colours of the original.
+
+The pictures of the places that are stretched over large surfaces are redrawn a second time, up to 16 times their size.
+On an already clean picture the network finds nothing to add, so it is first given a light grain, which it turns into
+the fine detail of earth, stone and moss; along the fibres of wood and grass the grain is drawn out into streaks.
 """
 import numpy as np
 
 SCALE = 4
 PAD = 8
 RECIPE = 3  # raise when the results change: pictures made by an older recipe are made again
+DEEP_RECIPE = 1  # the same for those redrawn twice
 
 # Kinds of picture
 LETTERS, ART, FIGURE, PLACE, PANEL, SIGN = "letters", "art", "figure", "place", "panel", "sign"
@@ -125,6 +130,58 @@ def reduce(x):
     return x.reshape(n, h // SCALE, SCALE, w // SCALE, SCALE, c).mean((2, 4))
 
 
+def times(density, texels):
+    """How many times larger a picture of the places has to be, from its texels per unit of the world and its size."""
+    return SCALE if density >= 0.3 or texels <= TINY else 16 if density < 0.13 and texels <= 64 * 64 else 8
+
+
+def _haze(x, radius):
+    """Gaussian blur of (h, w, c), going on at the opposite side."""
+    h, w = x.shape[:2]
+    fade = np.exp(-2 * (np.pi * radius) ** 2 * (np.fft.fftfreq(h)[:, None] ** 2 + np.fft.rfftfreq(w)[None] ** 2))
+    return np.fft.irfft2(np.fft.rfft2(x, axes=(0, 1)) * fade[..., None], (h, w), (0, 1)).astype(np.float32)
+
+
+def _direction(tensor):
+    """Direction in which the picture changes least, and how clearly (0..1)."""
+    d = tensor[..., 0] - tensor[..., 1]
+    clear = np.sqrt(d * d + 4 * tensor[..., 2] ** 2) / (tensor[..., 0] + tensor[..., 1] + 1e-6)
+    return 0.5 * np.arctan2(2 * tensor[..., 2], d) + np.pi / 2, clear
+
+
+def grain(x, seed, fibrous, strength):
+    """(h, w, 3) with a light grain, stronger where the picture is livelier."""
+    h, w = x.shape[:2]
+    light = x @ np.array([0.299, 0.587, 0.114], np.float32)
+    noise = np.random.default_rng(seed).standard_normal((h, w)).astype(np.float32)
+    dots, large = _haze(noise[..., None], 0.5)[..., 0], _haze(noise[::-1, ::-1, None], 1.3)[..., 0]
+    g = dots / dots.std() + large / large.std() * 0.4
+    if fibrous:
+        s = _haze(light[..., None], 1)[..., 0]
+        gx, gy = np.roll(s, -1, 1) - np.roll(s, 1, 1), np.roll(s, -1, 0) - np.roll(s, 1, 0)
+        tensor = _haze(np.stack([gx * gx, gy * gy, gx * gy], -1), 4)
+        angle, here = _direction(tensor)
+        # Fibres go the same way all around, whatever their contrast: a knot or the edge of the grass do not
+        contrast = tensor[..., :1] + tensor[..., 1:2]
+        _, around = _direction(_haze(tensor / (contrast + contrast.mean() * 0.05 + 1e-9), 12))
+        fibre = np.clip((around - 0.35) / 0.3, 0, 1) * np.clip((here - 0.25) / 0.45, 0, 1)
+        yy, xx = np.mgrid[:h, :w].astype(np.float32)
+        streaks = 0
+        for k in range(-7, 8):
+            y, u = yy + np.sin(angle) * k, xx + np.cos(angle) * k
+            y0, x0 = np.floor(y).astype(int), np.floor(u).astype(int)
+            fy, fx = y - y0, u - x0
+            near = lambda a, b: noise[(y0 + a) % h, (x0 + b) % w]
+            streaks = streaks + (1 - abs(k) / 8) * ((near(0, 0) * (1 - fx) + near(0, 1) * fx) * (1 - fy) +
+                                                    (near(1, 0) * (1 - fx) + near(1, 1) * fx) * fy)
+        g = g * (1 - fibre) + streaks / streaks.std() * fibre * 0.75
+    lively = np.sqrt(np.maximum(_haze((light - _haze(light[..., None], 2.5)[..., 0])[..., None] ** 2, 4), 0))[..., 0]
+    # The same everywhere, except that black stays black and white has no room above
+    amount = (0.045 * np.minimum(np.minimum(light, 1 - light) * 5, 1) + 0.24 * lively) * strength
+    out = np.clip(x + (g * amount)[..., None], 0, 1)
+    return np.clip(out + _haze(x - out, 4), 0, 1).astype(np.float32)  # as light as before
+
+
 def is_soft(x, step):
     """Glows, smoke, clouds, light: no edges to redraw, only steps between their few shades to smooth away."""
     d = np.abs(x - _blur(x))
@@ -197,6 +254,30 @@ class Redrawer:
         if kind == PANEL:
             out = self._join(rgba, out)
         return (np.clip(out, 0, 1) * 255 + 0.5).astype(np.uint8)
+
+    def again(self, big, wrap, scale, surface, seed):
+        """big: (h, w, 4) uint8 made by a first pass; the result is scale (8 or 16) times the game's own picture.
+        surface: "clean", "fibre" or "" (surfaces.txt)."""
+        x = big.astype(np.float32) / 255
+        rgb, alpha = x[..., :3], x[..., 3:]
+        if surface != "clean":
+            rgb = grain(rgb, seed, surface == "fibre", 1.0 if scale == 16 else 0.7)
+        cut = slice(PAD * SCALE, -PAD * SCALE)
+        out = self._draw(pad(rgb[None], wrap), 0.0)[:, cut, cut]
+        if (big[..., 0] == big[..., 3]).all():  # light and transparency are the same thing
+            a = out.mean(-1, keepdims=True)
+            out = np.repeat(a, 3, -1)
+        elif alpha.min() >= 1:
+            a = np.ones_like(out[..., :1])
+        else:
+            a = enlarge(pad(alpha[None], wrap), False)[:, cut, cut]
+            if ((alpha < 0.02) | (alpha > 0.98)).mean() > 0.7:
+                a = (a - 0.5) * 3 + 0.5  # cut-out: the outline stays about one new texel wide
+        out = np.clip(np.concatenate([out, a], -1), 0, 1)
+        if scale < SCALE * SCALE:
+            n, h, w, c = out.shape
+            out = out.reshape(n, h // 2, 2, w // 2, 2, c).mean((2, 4))
+        return (out[0] * 255 + 0.5).astype(np.uint8)
 
     @staticmethod
     def _tiny(x):

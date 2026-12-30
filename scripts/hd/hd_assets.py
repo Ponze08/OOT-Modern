@@ -99,6 +99,11 @@ class Picture:
         self.hash = picture_hash(rgba)
 
 
+def lines_of(file):
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), file), encoding="utf-8") as fh:
+        return [line.strip() for line in fh if line.strip() and not line.startswith("#")]
+
+
 def without_frame(rgba):
     """Skies and painted rooms end with a few plain columns and rows that are never shown: the picture goes on there
     instead, or the frame would leave a mark along the joints between them."""
@@ -125,11 +130,12 @@ class Archive:
         self.palettes = collections.defaultdict(set)  # texture -> {(palette file, bank)}
         self.free_palettes = collections.defaultdict(set)  # folder -> palettes used by pictures chosen by the code
         self.seen_palettes = collections.defaultdict(set)  # pairs that only show while playing (palettes.txt)
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "palettes.txt"), encoding="utf-8") as fh:
-            for line in fh:
-                if line.strip() and not line.startswith("#"):
-                    texture, palette, bank = line.split()
-                    self.seen_palettes[texture].add((palette, int(bank)))
+        for line in lines_of("palettes.txt"):
+            texture, palette, bank = line.split()
+            self.seen_palettes[texture].add((palette, int(bank)))
+        self.shapes = {}  # hash -> file of the points of the places
+        self.points = {}
+        self.faces = collections.defaultdict(list)  # texture -> [(position and texel of 3 points)], places only
         lists = []
         for info in self.zip.infolist():
             if info.file_size <= HEADER + 16:
@@ -141,6 +147,8 @@ class Archive:
                 t, w, h, size = struct.unpack("<4I", head[HEADER:HEADER + 16])
                 self.textures[info.filename] = (t, w, h, size)
                 self.by_hash[path_hash(info.filename)] = info.filename
+            elif kind == b"RRAO" and info.filename.startswith("scenes/"):
+                self.shapes[path_hash(info.filename)] = info.filename
             elif kind == b"TLDO":
                 lists.append(info.filename)
         for name in lists:
@@ -156,6 +164,9 @@ class Archive:
         folder = name.rsplit("/", 1)[0]
         image = loaded = tlut = None
         pending = False
+        place = name.startswith("scenes/")
+        held, tiles, corner = {}, {}, {}  # pictures in the texture memory, tiles, loaded points
+        scale, both = (1.0, 1.0), False  # of the texture; the surface shows two pictures at once
         i = 2 if words and words[0] & 0xFFFFFF00 == 0xFFFFFF00 else 0
         while i + 1 < len(words):
             w0, w1 = words[i], words[i + 1]
@@ -166,6 +177,11 @@ class Archive:
                     break
                 if op == 0x20:
                     image = self.by_hash.get((words[i] << 32) | words[i + 1])
+                elif op == 0x32 and place:
+                    points = self._points((words[i] << 32) | words[i + 1])
+                    count = w0 >> 12 & 0xFF
+                    for k in range(count):
+                        corner[(w0 >> 1 & 0x7F) - count + k] = points[w1 // 16 + k] if w1 // 16 + k < len(points) else None
                 i += 2
             elif op == 0xFD:
                 image = "?"  # an address set by the code
@@ -173,7 +189,26 @@ class Archive:
                 tlut = image
             elif op in (0xF3, 0xF4):
                 loaded, pending = image, True
-            elif op == 0xF5 and pending and (w1 >> 24) & 7 != 7:
+                held[tiles.get(w1 >> 24 & 7, (0,))[0]] = image
+            elif op == 0xD7:
+                scale = (w1 >> 16) / 65536, (w1 & 0xFFFF) / 65536
+            elif op == 0xFC:
+                both = 2 in (w0 >> 20 & 15, w0 >> 15 & 31, w0 >> 5 & 15, w0 & 31, w1 >> 28, w1 >> 24 & 15, w1 >> 15 & 7,
+                             w1 >> 6 & 7)
+            elif op in (5, 6) and place:
+                for word in (w0, w1)[:op - 4]:
+                    three = [corner.get((word >> s & 0xFF) // 2) for s in (16, 8, 0)]
+                    if any(c is None for c in three):
+                        continue
+                    for number in range(1 + both):
+                        memory, su, sv = tiles.get(number, (None, 0, 0))
+                        if held.get(memory) in self.textures:
+                            u, v = scale[0] * su, scale[1] * sv
+                            self.faces[held[memory]].append([(*c[:3], c[4] * u, c[5] * v) for c in three])
+            if op == 0xF5 and place:
+                shift = lambda n: 2.0 ** -n if n <= 10 else 2.0 ** (16 - n)
+                tiles[w1 >> 24 & 7] = (w0 & 0x1FF, shift(w1 & 15) / 32, shift(w1 >> 10 & 15) / 32)
+            if op == 0xF5 and pending and (w1 >> 24) & 7 != 7:
                 pending = False
                 if loaded is None:
                     continue
@@ -187,6 +222,33 @@ class Archive:
                 self.wraps[loaded].add((axis((w1 >> 8) & 3, (w1 >> 4) & 15), axis((w1 >> 18) & 3, (w1 >> 14) & 15)))
                 if indexed and tlut in self.textures:
                     self.palettes[loaded].add((tlut, bank))
+
+    def _points(self, number):
+        name = self.shapes.get(number)
+        if name is None:
+            return []
+        if name not in self.points:
+            raw = self.zip.read(name)
+            kind, count = struct.unpack_from("<2I", raw, HEADER)
+            self.points[name] = (np.frombuffer(raw, "<i2", count * 8, HEADER + 8).reshape(-1, 8).tolist()
+                                 if kind == 25 else [])
+        return self.points[name]
+
+    def density(self):
+        """Texels of each picture per unit of the world (Link is about 60 tall), over half of the surface it covers."""
+        out = {}
+        for name, faces in self.faces.items():
+            f = np.array(faces, np.float32)
+            a, b = f[:, 1] - f[:, 0], f[:, 2] - f[:, 0]
+            area = np.linalg.norm(np.cross(a[:, :3], b[:, :3]), axis=1) / 2
+            texels = np.abs(a[:, 3] * b[:, 4] - a[:, 4] * b[:, 3]) / 2
+            good = (area >= 1) & (texels > area * 1e-5)  # not the faces painted with one texel or one line
+            if good.any():
+                density = np.sqrt(texels[good] / area[good])
+                order = np.argsort(density)
+                covered = np.cumsum(area[good][order])
+                out[name] = float(density[order][np.searchsorted(covered, covered[-1] / 2)])
+        return out
 
     def _palette(self, name, bank, kind):
         t, w, h, _ = self.textures[name]
