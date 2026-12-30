@@ -2787,8 +2787,24 @@ void Actor_Draw(PlayState* play, Actor* actor) {
 
     // #region SOH [OOT Modern] Rounded Models: boxes stay boxes, bodies are round
     {
-        const u8 living = actor->category == ACTORCAT_PLAYER || actor->category == ACTORCAT_NPC ||
-                          actor->category == ACTORCAT_ENEMY || actor->category == ACTORCAT_BOSS;
+        // 1 people, 2 Zoras and Gorons (bare skin of their own colour), 3 creatures
+        u8 living = actor->category == ACTORCAT_PLAYER || actor->category == ACTORCAT_NPC   ? 1
+                    : actor->category == ACTORCAT_ENEMY || actor->category == ACTORCAT_BOSS ? 3
+                                                                                            : 0;
+        if (living == 1) {
+            switch (play->objectCtx.status[actor->objBankIndex].id) {
+                case OBJECT_ZO:
+                case OBJECT_KZ:
+                case OBJECT_RU1:
+                case OBJECT_RU2:
+                case OBJECT_OF1D_MAP:
+                case OBJECT_DU:
+                case OBJECT_GM:
+                case OBJECT_MASTERGOLON:
+                    living = 2;
+                    break;
+            }
+        }
         gSPModernLiving(POLY_OPA_DISP++, living);
         gSPModernLiving(POLY_XLU_DISP++, living);
     }

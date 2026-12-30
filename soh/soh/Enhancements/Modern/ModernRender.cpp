@@ -191,6 +191,21 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
         dir[2] = 0.0f;
     }
     Normalize(dir);
+    // The lights the characters are shaded with, as the game uses them
+    const LightDirectional& other = &key == &l1 ? l2 : l1;
+    int slot = 1;
+    for (const LightDirectional* light : { &key, &other }) {
+        float d[3] = { (float)light->x, (float)light->y, (float)light->z };
+        Normalize(d);
+        for (int i = 0; i < 3; i++) {
+            p->gameLight[slot][i] = d[i];
+            p->gameLight[slot + 1][i] = Channel(light->color[i], 1.0f);
+        }
+        slot += 2;
+    }
+    for (int i = 0; i < 3; i++) {
+        p->gameLight[0][i] = Channel(lights.ambientColor[i], 1.0f);
+    }
     if (outdoors && dir[1] > 0.82f) {
         // Never straight overhead: around noon the sun keeps its direction but stays about 55 degrees high, so
         // characters, trees and buildings cast readable shadows
@@ -459,6 +474,53 @@ void FillParams(PlayState* play, ModernSceneParams* p) {
     }
 }
 
+// QA: the view of this frame looks at a character from close up. Portrait.Who: 1 the player, 2 the nearest character or
+// creature, 3 the next one...; .Turn: degrees around it from its front; .Close: distance in units (0: the whole body)
+void PortraitView(PlayState* play) {
+    const int wanted = CVarGetInteger(CVAR_MODERN("Render.Portrait.Who"), 0);
+    Player* player = GET_PLAYER(play);
+    if (wanted <= 0 || player == nullptr) {
+        return;
+    }
+    const Actor* actor = &player->actor;
+    if (wanted > 1) {
+        std::vector<const Actor*> others;
+        for (const int category : { ACTORCAT_NPC, ACTORCAT_ENEMY, ACTORCAT_BOSS }) {
+            for (const Actor* a = play->actorCtx.actorLists[category].head; a != nullptr; a = a->next) {
+                if (a->draw != nullptr) {
+                    others.push_back(a);
+                }
+            }
+        }
+        if (others.empty()) {
+            return;
+        }
+        std::sort(others.begin(), others.end(),
+                  [](const Actor* a, const Actor* b) { return a->xyzDistToPlayerSq < b->xyzDistToPlayerSq; });
+        actor = others[std::min<size_t>(wanted - 2, others.size() - 1)];
+    }
+    const float close = (float)CVarGetInteger(CVAR_MODERN("Render.Portrait.Close"), 0);
+    const float turn = CVarGetInteger(CVAR_MODERN("Render.Portrait.Turn"), 20) * (float)M_PI / 180.0f;
+    const float yaw = actor->shape.rot.y * (float)M_PI / 32768.0f + turn;
+    const float height = std::max(actor->focus.pos.y - actor->world.pos.y, 20.0f);
+    const float distance = close > 0.0f ? close : height * 1.6f;
+    View& view = play->view;
+    view.lookAt = actor->focus.pos;
+    if (close <= 0.0f) {
+        view.lookAt.y = actor->world.pos.y + height * 0.55f;
+    }
+    view.eye.x = view.lookAt.x + std::sin(yaw) * distance;
+    view.eye.y = view.lookAt.y + distance * 0.08f;
+    view.eye.z = view.lookAt.z + std::cos(yaw) * distance;
+    view.up = { 0.0f, 1.0f, 0.0f };
+    static const Actor* sLogged = nullptr;
+    if (sLogged != actor) {
+        sLogged = actor;
+        SPDLOG_INFO("OOT Modern renderer: portrait of actor {:#x} params {:#x} at {:.0f} {:.0f} {:.0f}", actor->id,
+                    (u16)actor->params, actor->world.pos.x, actor->world.pos.y, actor->world.pos.z);
+    }
+}
+
 void OnPlayDrawBegin() {
     sWorldOpen = false;
     sRealShadows = false;
@@ -469,6 +531,7 @@ void OnPlayDrawBegin() {
         return;
     }
     UploadGround(play);
+    PortraitView(play);
     GraphicsContext* gfxCtx = play->state.gfxCtx;
     auto* params = static_cast<ModernSceneParams*>(Graph_Alloc(gfxCtx, sizeof(ModernSceneParams)));
     *params = {};
