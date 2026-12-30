@@ -92,6 +92,7 @@ def main():
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
     import numpy as np
     import hd_assets
+    import hd_materials
     import hd_redraw
     recipe_now = hd_redraw.RECIPE | hd_redraw.DEEP_RECIPE << 8
 
@@ -165,6 +166,14 @@ def main():
                 if time.time() - saved > SAVE_EVERY:
                     write_pack(options.out, entries, recipe_now)
                     saved = time.time()
+    # What the pictures of the characters are made of, in the spare bits of the number of channels
+    known = {name: hd_materials.NAMES[kind] for kind, name in map(str.split, hd_assets.lines_of("materials.txt"))}
+    for p in pictures:
+        if p.hash in entries:
+            made = hd_materials.material(p.name, p.rgba, known)
+            strands = hd_materials.direction(p.rgba) if made == hd_materials.HAIR else 0
+            row = entries[p.hash]
+            entries[p.hash] = (*row[:5], row[5] & 0xFF | made << 8 | strands << 16, row[6])
     if not write_pack(options.out, entries, recipe_now):
         sys.exit(f"{options.out} is in use: close the game and run this again (nothing is drawn twice).")
     print(f"{len(entries)} pictures, {sum(len(r[6]) for r in entries.values()) / 1e6:.0f} MB: {options.out}")

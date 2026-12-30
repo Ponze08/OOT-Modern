@@ -1,5 +1,23 @@
 # Changelog
 
+## Sessione 14 — 2026-12-31 (personaggi realistici, giro di controllo)
+Richiesta: rifare i personaggi, che sembravano bambole, poi giocare un po' e segnare che cosa migliorare ancora.
+
+- **Ogni parte di un personaggio è fatta di qualcosa**: pelle, capelli, stoffa, cuoio, metallo, pelliccia, gemme. Le parti
+  sono riconosciute dalle immagini del gioco (`scripts/hd/hd_materials.py`, eccezioni in `scripts/hd/materials.txt`) e ognuna
+  prende la luce a modo suo, punto per punto: ombra morbida e calda sulla pelle, occhi umidi, pieghe e trama sulla
+  stoffa, riflessi lungo le ciocche, riflessi sul metallo.
+- **Colori più naturali**: il giallo limone di visi, mani e capelli biondi torna pelle e biondo; le stoffe non sono più a
+  saturazione piena, così si vedono le pieghe.
+- **Forme più morbide**: i modelli sono gli originali, ma la luce non disegna più i triangoli su braccia, visi e corpi.
+- **Pareti e terreni vicini alla telecamera**: dove l'immagine è stirata troppo, una grana di roccia e terra nelle misure
+  del mondo, che non si allunga con l'immagine.
+- **Meno scatti**: gli effetti compilati si conservano in `oot-modern-shaders.bin` e dalla volta dopo sono già pronti.
+- **Corretto un blocco del gioco**: le tavolozze di pochi colori erano lette oltre la loro fine (visto una volta al Lon Lon
+  Ranch; difetto già presente in Ship of Harkinian).
+- La compilazione funziona anche senza rete: `stb_image.h` si scarica una volta sola e non viene più svuotato.
+- Strumenti: `scripts/qa/qa_portraits.py` (ritratti di qualsiasi personaggio), `Render.Debug` 8 (di che cosa è fatto).
+
 ## Sessione 13 — 2026-12-30 (pareti, terreni e rocce)
 Richiesta: ridisegnare a una risoluzione più alta le superfici rimaste sfocate, a partire dalla Foresta Kokiri.
 

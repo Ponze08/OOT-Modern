@@ -19,7 +19,8 @@ untouched. No ROM or game asset is included: you need your own copy of the game.
   risoluzione quattro volte più alta, nello stesso stile, partendo dalle immagini della tua copia del gioco. Pareti,
   terreni e rocce che coprono grandi superfici arrivano a 8 e 16 volte, con dettagli fini di terra, pietra e legno. Il
   lavoro si fa sul tuo computer con `scripts/build-hd.ps1`.
-- **Personaggi arrotondati**: i modelli sono quelli originali, con i contorni curvi al posto degli spigoli.
+- **Personaggi**: i modelli sono quelli originali, con i contorni curvi al posto degli spigoli. Pelle, capelli, stoffa,
+  cuoio e metallo prendono la luce ognuno a modo suo, punto per punto.
 - **Filmati**: profondità di campo con messa a fuoco automatica.
 - **Interfaccia**: quella del Nintendo 64, senza i pixel. Da Impostazioni → OOT Modern se ne può scegliere un'altra,
   dal disegno più attuale, con i tasti che usi davvero (tastiera, mouse o controller).

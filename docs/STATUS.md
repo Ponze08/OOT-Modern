@@ -1,8 +1,42 @@
-# Stato attuale — aggiornato 2026-12-30 (sessione 13)
+# Stato attuale — aggiornato 2026-12-31 (sessione 14)
 
 Sintesi: Fase 1 (M0–M2) completata nella sessione 2. Fase 2 ("sembra un gioco nuovo", docs/VISION.md,
 docs/ROADMAP.md): nella sessione 4 sono completate e verificate in gioco la pausa moderna (tutte le
 pagine), dialoghi, nomi dei luoghi, game over ed effetti visivi.
+
+## Sessione 14 — personaggi realistici e giro di controllo (2026-12-31)
+Richiesta: rifare i personaggi, che sembravano bambole; poi girare, giocare e segnare che cosa migliorare ancora. Prove in
+`runtime/_qa/` con copie della configurazione reale; salvataggi veri mai toccati.
+
+| Verifica | Esito |
+| --- | --- |
+| Ritratti da vicino e a figura intera: Link bambino e adulto, Saria, Ingo, Zelda (di spalle), Sheik, soldato, carpentiere, Gerudo, Zora, Goron, abitanti di Kakariko, negoziante del Bazar | PASS (Sheik, soldato, Goron e negoziante con la penultima versione della luce, uguale per loro) |
+| Filmati: risveglio di Link, Frecce di Luce (Sheik da vicino) fino alla dissolvenza | PASS; gli altri NOT RUN |
+| Gioco: combattimento con i Wolfos nel Tempio della Foresta, corsa a Hyrule Field, Kakariko, cortile di Zelda | PASS |
+| Giro con la versione finale: 24 luoghi, bambino e adulto, templi compresi | PASS, nessun crash |
+| Fotogrammi al secondo a 2560x1440, profilo Massimo (sessione 13) | Hyrule Field 113 (113), Mercato 155 (155), Foresta Kokiri 88 (91) |
+| Effetti compilati: avvio con `oot-modern-shaders.bin` già pieno, quattro luoghi | 262 pronti, nessuno da compilare |
+| Tutto spento (luce, ombre, immagini, arrotondamento, cielo): 6 luoghi come nel gioco originale | PASS |
+| `scripts/hd/build_hd.py` rilanciato | 0 immagini da ridisegnare |
+| Shader (28) e build Release | PASS |
+| Boss (visto solo Ganon Spettrale), Ganondorf, 4K, controller, build Debug | NOT RUN |
+
+Entrando a Kokiri i primi secondi restano lenti (13-20 fotogrammi), come nelle sessioni precedenti.
+Durante la sessione la risoluzione dei nomi di Internet non funzionava: la prima build finale è fallita perché CMake ha
+svuotato `stb_image.h`. Ora si scarica una volta sola; la build riuscita usa la copia 2.30 contenuta in
+`Shipwright/torch/lib/n64graphics` (stesse funzioni della precedente).
+
+### Che cosa migliorare ancora (visto giocando)
+1. **Mani e teste**: le mani sono muffole di circa 40 triangoli, la testa di Link bambino e il petto degli Zora hanno poche
+   facce. La luce non può aggiungere dita: servono modelli nuovi.
+2. **Oggetti grandi** (massi, porte, Albero Deku): immagini ancora a 4 volte, le pareti intorno sono a 8 e 16.
+3. **Luoghi dipinti** (Mercato, negozi): una sola immagine con la telecamera fissa, con fasce scure ai lati in 16:9; i
+   personaggi sembrano appoggiati sopra.
+4. **Colline, pareti e orizzonte**: forme piatte e spigolose; la grana aiuta da vicino, non cambia la sagoma.
+5. **Piante grandi** (palme, chiome): piani piatti con poche foglie.
+6. **Immagini minuscole**: la cotta di maglia dei soldati (8x8 punti) e i bordi tra le parti dei Goron.
+7. **Capelli, cappello e vesti fermi**: si muovono solo con lo scheletro del modello.
+8. **Primi secondi lenti** entrando nella Foresta Kokiri.
 
 ## Sessione 13 — pareti, terreni e rocce (2026-12-30)
 Richiesta: ridisegnare a una risoluzione più alta le superfici rimaste sfocate, a partire dalla Foresta Kokiri. Prove in

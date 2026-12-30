@@ -184,6 +184,9 @@ def cmd_start(name, args):
         os.remove(link)
     if os.path.exists(hd) and not os.path.exists(link):
         os.link(hd, link)  # the same file, not a copy
+    known, own = (os.path.join(d, "oot-modern-shaders.bin") for d in (os.path.join(ROOT, "runtime"), data))
+    if os.path.exists(known) and not os.path.exists(own):
+        shutil.copy2(known, own)  # already compiled
     config_path = os.path.join(data, "shipofharkinian.json")
     if not os.path.exists(config_path):
         shutil.copy2(os.path.join(ROOT, "runtime", "shipofharkinian.json"), config_path)

@@ -265,7 +265,11 @@ def boot(name, opt):
     start = log_size(name)
     qa_play.cmd_start(name, args)
     pid = qa_play.read_pid(name)
-    if not wait_log(name, start if log_size(name) >= start else 0, "Modern renderer ready", 25):
+    # With the light and the textures off the renderer of OOT Modern never starts: only the menu of the places tells
+    off = {f"gSettings.Modern.Render.{x}=0" for x in ("Lighting", "Textures")} <= set(opt["set"])
+    if off:
+        time.sleep(8)
+    if not off and not wait_log(name, start if log_size(name) >= start else 0, "Modern renderer ready", 25):
         # A message box before the game starts (missing files, wrong folder) is only visible in the window
         qa_play.capture(name, pid)
         qa_play.cmd_stop(name)
@@ -362,7 +366,7 @@ def enter(remote, name, index):
     for _ in range(3):
         mark = log_size(name)
         remote.command(f"entrance {index:x}")
-        if wait_log(name, mark, "Scene Init", 8.0):
+        if wait_log(name, mark, "Scene Init", 8.0) and wait_log(name, mark, f"Index: {index:#x}", 4.0):
             return True
     return False
 

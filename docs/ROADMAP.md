@@ -45,6 +45,7 @@ the player's own copy of the game, on the player's computer. The Modern interfac
 | H3 Pictures in the game | `hd_textures.cpp`: found by content, fallback to the original, on/off option | Done (2026-12-28) |
 | H4 Pictures made by the code | Collected while playing (rooms, scenes, special palettes) and redrawn; dungeon maps rebuilt live | Done for the 102 places visited (2026-12-28) |
 | H6 Stretched surfaces | Walls, grounds and rocks redrawn at 8x and 16x with fine detail, chosen by measuring the places | Done (2026-12-30) |
+| H7 Characters | Skin, hair, cloth, leather and metal lit for what they are, on the original models | Done (2026-12-31): main characters, villagers, some enemies and cutscenes seen; new models with fingers would need a sculptor |
 | H5 Review by eye | Menus, letters, characters, places, cutscenes: before and after, with corrections | In progress: menus, letters, main characters, places and some cutscenes seen; bosses and later story not yet |
 
 Implement in order, in small working increments; every Modern screen keeps a Classic fallback.
