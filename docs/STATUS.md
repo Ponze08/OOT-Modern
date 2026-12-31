@@ -19,12 +19,13 @@ Richiesta: rifare i personaggi, che sembravano bambole; poi girare, giocare e se
 | Tutto spento (luce, ombre, immagini, arrotondamento, cielo): 6 luoghi come nel gioco originale | PASS |
 | `scripts/hd/build_hd.py` rilanciato | 0 immagini da ridisegnare |
 | Shader (28) e build Release | PASS |
+| Comando di prova `entrance 5f4` dato a metà del filmato delle Frecce di Luce | CRASH in `Scene_CommandAlternateHeaderList`: codice del gioco di base, non corretto; dalla lettura del codice serve interrompere il filmato con la console, giocando non dovrebbe capitare |
 | Boss (visto solo Ganon Spettrale), Ganondorf, 4K, controller, build Debug | NOT RUN |
 
 Entrando a Kokiri i primi secondi restano lenti (13-20 fotogrammi), come nelle sessioni precedenti.
 Durante la sessione la risoluzione dei nomi di Internet non funzionava: la prima build finale è fallita perché CMake ha
 svuotato `stb_image.h`. Ora si scarica una volta sola; la build riuscita usa la copia 2.30 contenuta in
-`Shipwright/torch/lib/n64graphics` (stesse funzioni della precedente).
+`Shipwright/torch/lib/n64graphics`. Confrontata con quella ufficiale (2.29): cambiano due righe, senza effetti sul gioco.
 
 ### Che cosa migliorare ancora (visto giocando)
 1. **Mani e teste**: le mani sono muffole di circa 40 triangoli, la testa di Link bambino e il petto degli Zora hanno poche
